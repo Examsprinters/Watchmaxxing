@@ -181,6 +181,7 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
 
   // Explicit tracking for active phrase replay (both 1.0x and 0.75x slow repeat)
   const isReplayingCueRef = useRef<boolean>(false);
+  const isTransitioningRef = useRef<boolean>(false);
   const replayStartTimeRef = useRef<number>(0);
   const replayEndTimeRef = useRef<number>(0);
   const replayStartedAtRef = useRef<number>(0);
@@ -1725,6 +1726,7 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
           if (time >= effectiveEndTime && time > cueStartTime + minPlayDuration) {
             // Reinforcement replay finished -> seamless flow into next subtitle without stutter or mini-pause
             if (isReinforcementReplay) {
+              isTransitioningRef.current = true;
               setIsReinforcementReplay(false);
               setShowCheckmark(false);
               onAdvanceNextSegment();
@@ -1754,9 +1756,15 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
                 }
               } else {
                 setShowPracticeOverlay(true);
+                focusWordOrTextInput();
               }
+              setTimeout(() => {
+                isTransitioningRef.current = false;
+              }, 400);
               return;
             }
+
+            if (isTransitioningRef.current) return;
 
             // Completed segment review: when rewinding to an already completed phrase, seamlessly continue watching without stopping!
             if (isCurrentSegmentCompleted && skipCompletedOnRewind && !isReplayingCueRef.current && !isReinforcementReplay) {
@@ -1765,6 +1773,7 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
                 playCue(activeSegmentIndex + 1);
               } else {
                 setShowPracticeOverlay(true);
+                focusWordOrTextInput();
               }
               return;
             }
@@ -1831,6 +1840,7 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
 
       if (!e.currentTarget.seeking && curTime >= effectiveEndTime && curTime > cueStartTime + minPlayDuration) {
         if (isReinforcementReplay) {
+          isTransitioningRef.current = true;
           setIsReinforcementReplay(false);
           setShowCheckmark(false);
           onAdvanceNextSegment();
@@ -1855,9 +1865,15 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
             }
           } else {
             setShowPracticeOverlay(true);
+            focusWordOrTextInput();
           }
+          setTimeout(() => {
+            isTransitioningRef.current = false;
+          }, 400);
           return;
         }
+
+        if (isTransitioningRef.current) return;
 
         if (isCurrentSegmentCompleted && skipCompletedOnRewind && !isReplayingCueRef.current && !isReinforcementReplay) {
           onAdvanceNextSegment();
@@ -1865,6 +1881,7 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
             playCue(activeSegmentIndex + 1);
           } else {
             setShowPracticeOverlay(true);
+            focusWordOrTextInput();
           }
           return;
         }
@@ -2373,17 +2390,31 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
     const isAtStart = input.selectionStart === 0 && input.selectionEnd === 0;
     const isAtEnd = input.selectionStart === input.value.length && input.selectionEnd === input.value.length;
 
-    // Escape key: exit typing mode and return to Hotkey & Voice Mode
+    // Escape key: exit typing mode and return to Single-Key Hotkey Mode
     if (e.key === 'Escape') {
       e.preventDefault();
       input.blur();
-      setSyncFeedbackBadge('Режим горячих клавиш: [V] Голос • [R] Повтор • [Enter] Ввод');
-      setTimeout(() => setSyncFeedbackBadge(null), 1800);
+      setSyncFeedbackBadge('Горячие клавиши: [A/D] Фраза • [V] Голос • [R] Повтор • [H] Подсказка');
+      setTimeout(() => setSyncFeedbackBadge(null), 2000);
       return;
     }
 
-    // Ctrl+Space or Alt+V: start/stop voice input directly while editing
-    if (((e.ctrlKey || e.metaKey) && e.code === 'Space') || (e.altKey && (e.key === 'v' || e.key === 'V' || e.key === 'м' || e.key === 'М'))) {
+    // Shift+A / Alt+A -> Previous Phrase
+    if ((e.shiftKey || e.altKey) && (e.key === 'a' || e.key === 'A' || e.key === 'ф' || e.key === 'Ф')) {
+      e.preventDefault();
+      handleGoToPreviousCue();
+      return;
+    }
+
+    // Shift+D / Alt+D -> Next Phrase
+    if ((e.shiftKey || e.altKey) && (e.key === 'd' || e.key === 'D' || e.key === 'в' || e.key === 'В')) {
+      e.preventDefault();
+      handleSkipOrContinue();
+      return;
+    }
+
+    // Shift+V / Alt+V / Ctrl+Space -> Voice Record
+    if (((e.ctrlKey || e.metaKey) && e.code === 'Space') || ((e.shiftKey || e.altKey) && (e.key === 'v' || e.key === 'V' || e.key === 'м' || e.key === 'М'))) {
       e.preventDefault();
       if (voiceState === 'listening') {
         handleStopVoiceInput();
@@ -2393,10 +2424,17 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
       return;
     }
 
-    // Alt+R: replay cue audio while focused
-    if (e.altKey && (e.key === 'r' || e.key === 'R' || e.key === 'к' || e.key === 'К')) {
+    // Shift+R / Alt+R -> Replay
+    if ((e.shiftKey || e.altKey) && (e.key === 'r' || e.key === 'R' || e.key === 'к' || e.key === 'К')) {
       e.preventDefault();
       replayCurrentCue(1.0);
+      return;
+    }
+
+    // Shift+H / Alt+H -> Hint
+    if ((e.shiftKey || e.altKey) && (e.key === 'h' || e.key === 'H' || e.key === 'р' || e.key === 'Р')) {
+      e.preventDefault();
+      handleShowNextHint();
       return;
     }
 
@@ -2641,7 +2679,25 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
 
       // Outside input (Hotkey & Voice Navigation Mode):
       if (showPracticeOverlay) {
-        // Voice Mode (V / М): Push-to-Talk on hold, Toggle on click (Shift+V for full re-record)
+        // Previous Phrase (A / Ф / ←)
+        if (e.key === 'a' || e.key === 'A' || e.key === 'ф' || e.key === 'Ф') {
+          if (!e.ctrlKey && !e.metaKey && !e.altKey) {
+            e.preventDefault();
+            handleGoToPreviousCue();
+            return;
+          }
+        }
+
+        // Next Phrase / Skip (D / В / →)
+        if (e.key === 'd' || e.key === 'D' || e.key === 'в' || e.key === 'В') {
+          if (!e.ctrlKey && !e.metaKey && !e.altKey) {
+            e.preventDefault();
+            handleSkipOrContinue();
+            return;
+          }
+        }
+
+        // Voice Mode (V / М)
         if (e.key === 'v' || e.key === 'V' || e.key === 'м' || e.key === 'М') {
           if (e.repeat) {
             e.preventDefault();
@@ -2662,6 +2718,13 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
         if (e.code === 'Space' || e.key === 'Tab' || e.key === 'r' || e.key === 'R' || e.key === 'к' || e.key === 'К') {
           e.preventDefault();
           replayCurrentCue(1.0);
+          return;
+        }
+
+        // Hint (H / Р)
+        if (e.key === 'h' || e.key === 'H' || e.key === 'р' || e.key === 'Р') {
+          e.preventDefault();
+          handleShowNextHint();
           return;
         }
 
@@ -3279,12 +3342,12 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
               )}
             </div>
           </div>
-        ) : (!showPracticeOverlay && ((showEnSubtitles && currentSpokenSubtitle) || (showRuSubtitles && currentRussianCueText) || (isCurrentSegmentCompleted && skipCompletedOnRewind && activeSegment))) ? (
+        ) : (!showPracticeOverlay && (currentSpokenSubtitle || (showRuSubtitles && currentRussianCueText))) ? (
           <div className="absolute bottom-24 sm:bottom-28 left-4 right-4 flex justify-center pointer-events-none z-20">
-            <div className={`bg-black/85 backdrop-blur-md text-center shadow-2xl border ${isCurrentSegmentCompleted ? 'border-emerald-400/40' : 'border-white/20'} max-w-3xl leading-relaxed rounded-2xl flex flex-col gap-1.5 ${SUBTITLE_SIZE_CLASSES[subtitleSize]}`}>
-              {(isCurrentSegmentCompleted || (showEnSubtitles && currentSpokenSubtitle)) && (
-                <div className={`font-medium drop-shadow-sm ${isCurrentSegmentCompleted ? 'text-emerald-300' : 'text-white'}`}>
-                  {isCurrentSegmentCompleted ? activeSegment?.text : currentSpokenSubtitle?.text}
+            <div className={`bg-black/85 backdrop-blur-md text-center shadow-2xl border ${evaluations[currentSpokenSubtitle?.id || '']?.isFullyCorrect ? 'border-emerald-400/40' : 'border-white/20'} max-w-3xl leading-relaxed rounded-2xl flex flex-col gap-1.5 ${SUBTITLE_SIZE_CLASSES[subtitleSize]}`}>
+              {currentSpokenSubtitle && (
+                <div className={`font-medium drop-shadow-sm ${evaluations[currentSpokenSubtitle.id]?.isFullyCorrect ? 'text-emerald-300' : 'text-white'}`}>
+                  {currentSpokenSubtitle.text}
                 </div>
               )}
               {showRuSubtitles && currentRussianCueText && (
