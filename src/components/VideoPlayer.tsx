@@ -314,9 +314,9 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
   // Practice Input Method: 'type' (Напечатать) or 'voice' (Озвучить)
   const [practiceInputMethod, setPracticeInputMethod] = useState<'type' | 'voice'>(() => {
     try {
-      return (localStorage.getItem('dictalearn_input_method') as 'type' | 'voice') || 'voice';
+      return (localStorage.getItem('dictalearn_input_method') as 'type' | 'voice') || 'type';
     } catch {
-      return 'voice';
+      return 'type';
     }
   });
   const practiceInputMethodRef = useRef<'type' | 'voice'>(practiceInputMethod);
@@ -881,14 +881,8 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
           ? activeWordIndexRef.current 
           : (fallbackIdx !== -1 ? fallbackIdx : 0));
       setActiveWordIndex(focusIdx);
-      if (practiceInputMethodRef.current === 'type' && focusIdx !== -1) {
-        setTimeout(() => {
-          const el = wordInputRefs.current[focusIdx];
-          if (el) {
-            el.focus();
-            el.setSelectionRange(el.value.length, el.value.length);
-          }
-        }, 40);
+      if (focusIdx !== -1) {
+        focusWordInput(focusIdx, true);
       }
     } else {
       setTimeout(() => {
@@ -2375,55 +2369,6 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
   };
 
   const handleWordKeyDown = (index: number, e: React.KeyboardEvent<HTMLInputElement>) => {
-    // In voice mode: prevent typing and allow quick arrow navigation between squares & hotkeys
-    if (practiceInputMethodRef.current === 'voice') {
-      if (e.key === 'ArrowRight' || (e.key === 'Tab' && !e.shiftKey)) {
-        e.preventDefault();
-        const nextIdx = getNextEditableIndex(index, 1);
-        if (nextIdx !== -1) setActiveWordIndex(nextIdx);
-        return;
-      }
-      if (e.key === 'ArrowLeft' || (e.key === 'Tab' && e.shiftKey)) {
-        e.preventDefault();
-        const prevIdx = getNextEditableIndex(index, -1);
-        if (prevIdx !== -1) setActiveWordIndex(prevIdx);
-        return;
-      }
-      if (e.key === 'v' || e.key === 'V' || e.key === 'м' || e.key === 'М') {
-        e.preventDefault();
-        if (voiceState === 'listening') {
-          handleStopVoiceInput();
-        } else {
-          handleStartVoiceInput(e.shiftKey ? 'full' : 'auto');
-        }
-        return;
-      }
-      if (e.key === 'r' || e.key === 'R' || e.key === 'к' || e.key === 'К') {
-        e.preventDefault();
-        replayCurrentCue(1.0);
-        return;
-      }
-      if (e.key === 'a' || e.key === 'A' || e.key === 'ф' || e.key === 'Ф') {
-        e.preventDefault();
-        handleGoToPreviousCue();
-        return;
-      }
-      if (e.key === 'd' || e.key === 'D' || e.key === 'в' || e.key === 'В') {
-        e.preventDefault();
-        handleSkipOrContinue();
-        return;
-      }
-      if (e.key === 'h' || e.key === 'H' || e.key === 'р' || e.key === 'Р') {
-        e.preventDefault();
-        handleShowNextHint();
-        return;
-      }
-      if (e.key.length === 1 && !e.ctrlKey && !e.metaKey && !e.altKey) {
-        e.preventDefault();
-      }
-      return;
-    }
-
     const input = e.currentTarget;
     const isAtStart = input.selectionStart === 0 && input.selectionEnd === 0;
     const isAtEnd = input.selectionStart === input.value.length && input.selectionEnd === input.value.length;
@@ -2755,6 +2700,20 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
               setActiveWordIndex(prevIdx);
             }
             return;
+          }
+          if (e.key.length === 1 && !e.ctrlKey && !e.metaKey && !e.altKey && e.key !== ' ') {
+            const targetIdx = activeWordIndex >= 0 && !parsedWords[activeWordIndex]?.isPunctuation && !parsedWords[activeWordIndex]?.isSoundAnnotation
+              ? activeWordIndex
+              : parsedWords.findIndex(pw => !pw.isPunctuation && !pw.isSoundAnnotation && !isWordCorrect(pw.index));
+            
+            if (targetIdx !== -1) {
+              e.preventDefault();
+              setActiveWordIndex(targetIdx);
+              focusWordInput(targetIdx, false);
+              const currentVal = wordInputs[targetIdx] || '';
+              handleWordChange(targetIdx, currentVal + e.key);
+              return;
+            }
           }
         }
       }
@@ -3495,7 +3454,7 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
                           ) : (
                             <div className="relative inline-flex items-baseline justify-center">
                               {/* Transparent functional input overlaid on the word */}
-                              <input
+                               <input
                                 ref={el => { wordInputRefs.current[pw.index] = el; }}
                                 data-word-input="true"
                                 data-word-index={pw.index}
@@ -3504,18 +3463,12 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
                                 autoComplete="off"
                                 autoCorrect="off"
                                 spellCheck={false}
-                                readOnly={practiceInputMethod === 'voice'}
-                                tabIndex={practiceInputMethod === 'voice' ? -1 : 0}
+                                tabIndex={0}
                                 maxLength={pw.displayClean.length + 2}
                                 value={currentVal}
                                 onChange={e => handleWordChange(pw.index, e.target.value)}
                                 onKeyDown={e => handleWordKeyDown(pw.index, e)}
                                 onFocus={(e) => {
-                                  if (practiceInputMethod === 'voice') {
-                                    e.target.blur();
-                                    setActiveWordIndex(pw.index);
-                                    return;
-                                  }
                                   if (videoRef.current && !videoRef.current.paused) {
                                     videoRef.current.pause();
                                     setIsPlaying(false);
