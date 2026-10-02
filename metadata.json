@@ -1,0 +1,10 @@
+{
+  "name": "adding voice imput",
+  "description": "Interactive video dictation app to practice listening comprehension by transcribing speech segment by segment.",
+  "requestFramePermissions": [
+    "microphone"
+  ],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}

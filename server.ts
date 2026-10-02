@@ -1,0 +1,404 @@
+import express from 'express';
+import { createServer as createViteServer } from 'vite';
+import { spawn } from 'child_process';
+import path from 'path';
+import fs from 'fs';
+import os from 'os';
+import { YoutubeTranscript } from 'youtube-transcript';
+
+async function startServer() {
+  const app = express();
+  const PORT = 3000;
+
+  app.use(express.json());
+  app.use('/api/audio/normalize', express.raw({ type: '*/*', limit: '150mb' }));
+
+  // Audio normalizer endpoint (converts any input media file/container to 16kHz mono WAV via ffmpeg)
+  app.post('/api/audio/normalize', async (req, res) => {
+    try {
+      const buffer = req.body;
+      if (!buffer || !(buffer instanceof Buffer) || buffer.length === 0) {
+        return res.status(400).json({ error: 'No audio/video payload provided' });
+      }
+
+      res.setHeader('Content-Type', 'audio/wav');
+      const ffmpeg = spawn('ffmpeg', [
+        '-i', 'pipe:0',
+        '-vn',
+        '-ac', '1',
+        '-ar', '16000',
+        '-f', 'wav',
+        'pipe:1'
+      ]);
+
+      ffmpeg.stdout.pipe(res);
+      ffmpeg.stdin.end(buffer);
+
+      ffmpeg.on('error', (err) => {
+        console.error('ffmpeg normalize spawn error:', err);
+        if (!res.headersSent) {
+          res.status(500).json({ error: 'ffmpeg error' });
+        }
+      });
+    } catch (e: any) {
+      console.error('Audio normalize error:', e);
+      if (!res.headersSent) {
+        res.status(500).json({ error: e?.message || 'Normalize failed' });
+      }
+    }
+  });
+
+  // 1. YouTube Audio Stream Endpoint (serves clean 16kHz WAV format for Whisper)
+  app.all('/api/youtube/audio', async (req, res) => {
+    const rawUrl = (req.body?.url || req.query?.url || '') as string;
+    const rawId = (req.body?.videoId || req.body?.id || req.query?.id || req.query?.videoId || '') as string;
+
+    const match = rawUrl.match(/(?:youtu\.be\/|youtube\.com\/(?:embed\/|v\/|watch\?v=|watch\?.+&v=|shorts\/|live\/))([\w-]{11})/) || rawId.match(/^[\w-]{11}$/);
+    const videoId = match ? (match[1] || match[0]) : null;
+
+    if (!videoId) {
+      return res.status(400).json({ error: 'Неверный идентификатор или ссылка YouTube видео' });
+    }
+
+    const cacheDir = path.join(os.tmpdir(), 'yt_audio_cache');
+    if (!fs.existsSync(cacheDir)) {
+      fs.mkdirSync(cacheDir, { recursive: true });
+    }
+    const wavPath = path.join(cacheDir, `${videoId}.wav`);
+
+    // Return cached WAV if exists
+    if (fs.existsSync(wavPath) && fs.statSync(wavPath).size > 1000) {
+      res.setHeader('Content-Type', 'audio/wav');
+      return res.sendFile(wavPath);
+    }
+
+    const url = `https://www.youtube.com/watch?v=${videoId}`;
+
+    // Pipeline 1: RapidAPI YouTube MP3 converter -> ffmpeg 16kHz mono WAV
+    try {
+      const RAPID_KEY = process.env.RAPIDAPI_KEY || '08af59befamsh1e80bb5eefce78bp16316ajsn4446807b74c5';
+      const RAPID_HOST = 'youtube-mp36.p.rapidapi.com';
+
+      const rapidRes = await fetch(`https://${RAPID_HOST}/dl?id=${videoId}`, {
+        headers: {
+          'x-rapidapi-key': RAPID_KEY,
+          'x-rapidapi-host': RAPID_HOST,
+        },
+      });
+
+      const rapidData = (await rapidRes.json()) as any;
+      if (rapidData && rapidData.link) {
+        const audioFetch = await fetch(rapidData.link);
+        if (audioFetch.ok) {
+          const mp3Buffer = Buffer.from(await audioFetch.arrayBuffer());
+          await new Promise<void>((resolve, reject) => {
+            const ffmpeg = spawn('ffmpeg', [
+              '-y',
+              '-i', 'pipe:0',
+              '-vn',
+              '-ac', '1',
+              '-ar', '16000',
+              '-f', 'wav',
+              wavPath,
+            ]);
+            ffmpeg.stdin.end(mp3Buffer);
+            ffmpeg.on('close', (code) => {
+              if (code === 0 && fs.existsSync(wavPath) && fs.statSync(wavPath).size > 1000) {
+                resolve();
+              } else {
+                reject(new Error(`ffmpeg conversion exit code ${code}`));
+              }
+            });
+            ffmpeg.on('error', reject);
+          });
+
+          if (fs.existsSync(wavPath) && fs.statSync(wavPath).size > 1000) {
+            res.setHeader('Content-Type', 'audio/wav');
+            return res.sendFile(wavPath);
+          }
+        }
+      }
+    } catch (rapidErr: any) {
+      console.warn('RapidAPI audio pipeline warning:', rapidErr?.message);
+    }
+
+    // Pipeline 2: yt-dlp local fallback
+    try {
+      const runDownload = (extraArgs: string[] = []) => {
+        return new Promise<void>((resolve, reject) => {
+          const args = [
+            '--no-warnings',
+            '--no-playlist',
+            ...extraArgs,
+            '-x',
+            '--audio-format', 'wav',
+            '--postprocessor-args', 'ffmpeg:-ac 1 -ar 16000',
+            '--max-filesize', '50M',
+            '-o', path.join(cacheDir, `${videoId}.%(ext)s`),
+            url
+          ];
+
+          const ytdlp = spawn('yt-dlp', args);
+
+          ytdlp.on('close', (code) => {
+            if (code === 0 && fs.existsSync(wavPath) && fs.statSync(wavPath).size > 1000) {
+              resolve();
+            } else {
+              reject(new Error(`yt-dlp exited with code ${code}`));
+            }
+          });
+
+          ytdlp.on('error', reject);
+        });
+      };
+
+      try {
+        await runDownload();
+      } catch {
+        await runDownload(['--extractor-args', 'youtube:player_client=android,mweb,web']);
+      }
+
+      if (fs.existsSync(wavPath) && fs.statSync(wavPath).size > 1000) {
+        res.setHeader('Content-Type', 'audio/wav');
+        return res.sendFile(wavPath);
+      } else {
+        throw new Error('Файл аудио не был сформирован');
+      }
+    } catch (err: any) {
+      console.warn('YouTube audio download status:', err?.message || 'Download unavailable');
+      if (!res.headersSent) {
+        res.status(400).json({ 
+          error: 'Не удалось извлечь аудиодорожку с YouTube для этого видео. Попробуйте другое видео или вставьте .srt файл.' 
+        });
+      }
+    }
+  });
+
+  // 2. YouTube Official Subtitles / Timed Transcript Endpoint
+  function parseSrtToCleanSegments(rawSrt: string) {
+    const blocks = rawSrt.trim().replace(/\r\n/g, '\n').replace(/\r/g, '\n').split(/\n\n+/);
+    const segments: Array<{ id: string; start: number; end: number; text: string }> = [];
+
+    const timeRegex = /(?:(\d+):)?(\d{2}):(\d{2})[.,](\d{3})\s*-->\s*(?:(\d+):)?(\d{2}):(\d{2})[.,](\d{3})/;
+
+    function toSec(h?: string, m?: string, s?: string, ms?: string) {
+      return (parseInt(h || '0', 10) * 3600) + (parseInt(m || '0', 10) * 60) + parseInt(s || '0', 10) + (parseInt(ms || '0', 10) / 1000);
+    }
+
+    for (const block of blocks) {
+      const lines = block.split('\n').map(l => l.trim()).filter(Boolean);
+      if (lines.length < 2) continue;
+
+      let timeLineIdx = -1;
+      for (let i = 0; i < lines.length; i++) {
+        if (timeRegex.test(lines[i])) {
+          timeLineIdx = i;
+          break;
+        }
+      }
+      if (timeLineIdx === -1) continue;
+
+      const match = lines[timeLineIdx].match(timeRegex);
+      if (!match) continue;
+
+      const start = toSec(match[1], match[2], match[3], match[4]);
+      const end = toSec(match[5], match[6], match[7], match[8]);
+      const textLines = lines.slice(timeLineIdx + 1);
+
+      const rawText = textLines.join(' ');
+      const cleaned = rawText
+        .replace(/<[^>]+>/g, '')
+        .replace(/[♪♫#]/g, '')
+        .replace(/\[[^\]]*\]/g, '')
+        .replace(/\([^)]*\)/g, '')
+        .replace(/&amp;/g, '&')
+        .replace(/&lt;/g, '<')
+        .replace(/&gt;/g, '>')
+        .replace(/&quot;/g, '"')
+        .replace(/&#39;/g, "'")
+        .replace(/\s+/g, ' ')
+        .trim();
+
+      if (cleaned.length > 0 && end > start) {
+        const prev = segments[segments.length - 1];
+        if (prev && prev.text.toLowerCase() === cleaned.toLowerCase()) {
+          prev.end = Math.max(prev.end, end);
+        } else if (prev && cleaned.startsWith(prev.text)) {
+          prev.text = cleaned;
+          prev.end = Math.max(prev.end, end);
+        } else {
+          segments.push({
+            id: `seg-${segments.length + 1}`,
+            start: Math.round(start * 100) / 100,
+            end: Math.round(end * 100) / 100,
+            text: cleaned
+          });
+        }
+      }
+    }
+
+    return segments;
+  }
+
+  app.all(['/api/youtube/transcribe', '/api/youtube/transcript'], async (req, res) => {
+    const rawUrl = (req.body?.url || req.query?.url || '') as string;
+    const rawId = (req.body?.videoId || req.query?.id || req.query?.videoId || '') as string;
+
+    const match = rawUrl.match(/(?:youtu\.be\/|youtube\.com\/(?:embed\/|v\/|watch\?v=|watch\?.+&v=|shorts\/|live\/))([\w-]{11})/) || rawId.match(/^[\w-]{11}$/);
+    const videoId = match ? (match[1] || match[0]) : null;
+
+    if (!videoId) {
+      return res.status(400).json({ error: 'Неверная ссылка на YouTube видео' });
+    }
+
+    // Method 1: Ultra-fast direct YoutubeTranscript fetcher
+    try {
+      const items = await YoutubeTranscript.fetchTranscript(videoId);
+      if (Array.isArray(items) && items.length > 0) {
+        const segments: Array<{ id: string; start: number; end: number; text: string }> = [];
+        
+        for (let i = 0; i < items.length; i++) {
+          const item = items[i];
+          const rawText = item.text || '';
+          const cleaned = rawText
+            .replace(/<[^>]+>/g, '')
+            .replace(/[♪♫#]/g, '')
+            .replace(/\[[^\]]*\]/g, '')
+            .replace(/\([^)]*\)/g, '')
+            .replace(/&amp;/g, '&')
+            .replace(/&lt;/g, '<')
+            .replace(/&gt;/g, '>')
+            .replace(/&quot;/g, '"')
+            .replace(/&#39;/g, "'")
+            .replace(/\s+/g, ' ')
+            .trim();
+
+          if (!cleaned) continue;
+
+          // YoutubeTranscript returns offset and duration either in milliseconds (srv3 format: > 1000) or in seconds (classic XML format)
+          const isMs = item.offset > 500 || item.duration > 100;
+          const rawStart = isMs ? item.offset / 1000 : item.offset;
+          const rawDur = isMs ? item.duration / 1000 : item.duration;
+
+          const start = Math.round(rawStart * 100) / 100;
+          const end = Math.round((rawStart + Math.max(0.6, rawDur)) * 100) / 100;
+
+          const prev = segments[segments.length - 1];
+          if (prev && prev.text.toLowerCase() === cleaned.toLowerCase()) {
+            prev.end = Math.max(prev.end, end);
+          } else if (prev && cleaned.startsWith(prev.text)) {
+            prev.text = cleaned;
+            prev.end = Math.max(prev.end, end);
+          } else {
+            segments.push({
+              id: `seg-${segments.length + 1}`,
+              start,
+              end: Math.max(end, start + 0.8),
+              text: cleaned
+            });
+          }
+        }
+
+        if (segments.length > 0) {
+          return res.json({
+            success: true,
+            videoId,
+            source: 'youtube-transcript',
+            count: segments.length,
+            segments
+          });
+        }
+      }
+    } catch (ytErr) {
+      // Fall through to Method 2 (yt-dlp subtitles extractor)
+    }
+
+    // Method 2: yt-dlp subtitles extractor
+    const tempFileBase = path.join(os.tmpdir(), `yt_subs_${videoId}_${Date.now()}`);
+    const targetUrl = `https://www.youtube.com/watch?v=${videoId}`;
+
+    try {
+      await new Promise<void>((resolve) => {
+        const subProcess = spawn('yt-dlp', [
+          '--no-warnings',
+          '--no-playlist',
+          '--skip-download',
+          '--write-subs',
+          '--write-auto-subs',
+          '--sub-lang', 'en,en-US,en-orig,ru',
+          '--convert-subs', 'srt',
+          '-o', tempFileBase,
+          targetUrl
+        ]);
+        subProcess.on('close', () => resolve());
+        subProcess.on('error', () => resolve());
+      });
+
+      const files = fs.readdirSync(os.tmpdir()).filter(f => f.startsWith(path.basename(tempFileBase)));
+      
+      // Prioritize manual English captions over auto-generated
+      files.sort((a, b) => {
+        if (a.includes('.en.srt') && !a.includes('-orig')) return -1;
+        if (b.includes('.en.srt') && !b.includes('-orig')) return 1;
+        return 0;
+      });
+
+      let segments: Array<{ id: string; start: number; end: number; text: string }> = [];
+      let srtContent = '';
+
+      for (const f of files) {
+        const fullPath = path.join(os.tmpdir(), f);
+        try {
+          const content = fs.readFileSync(fullPath, 'utf-8');
+          fs.unlinkSync(fullPath);
+          if (!srtContent && content.trim().length > 0) {
+            srtContent = content;
+            segments = parseSrtToCleanSegments(content);
+            if (segments.length > 0) break;
+          }
+        } catch {}
+      }
+
+      if (segments.length > 0) {
+        return res.json({
+          success: true,
+          videoId,
+          source: 'yt-dlp',
+          count: segments.length,
+          segments
+        });
+      }
+
+      return res.status(404).json({
+        success: false,
+        error: 'У этого YouTube видео не найдены субтитры/таймкоды для тренировки.'
+      });
+    } catch (err: any) {
+      console.warn('YouTube transcript extraction warning:', err?.message);
+      return res.status(500).json({
+        success: false,
+        error: 'Не удалось получить таймкод-субтитры с YouTube для этого видео.'
+      });
+    }
+  });
+
+  // Attach Vite middleware in development
+  if (process.env.NODE_ENV !== 'production') {
+    const vite = await createViteServer({
+      server: { middlewareMode: true },
+      appType: 'spa',
+    });
+    app.use(vite.middlewares);
+  } else {
+    app.use(express.static(path.resolve(__dirname, 'dist')));
+    app.get('*', (req, res) => {
+      res.sendFile(path.resolve(__dirname, 'dist', 'index.html'));
+    });
+  }
+
+  app.listen(PORT, '0.0.0.0', () => {
+    console.log(`Server listening on http://0.0.0.0:${PORT}`);
+  });
+}
+
+startServer();
