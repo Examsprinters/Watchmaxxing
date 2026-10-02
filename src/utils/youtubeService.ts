@@ -55,19 +55,74 @@ export function getYouTubeThumbnail(videoIdOrUrl: string, quality: 'default' | '
 }
 
 /**
- * Fetches YouTube video title and author using public oEmbed (no API key required, CORS open).
+ * Fetches YouTube video title, channel, and thumbnail using YouTube Data API v3, official oEmbed, or noembed fallback.
  */
 export async function fetchYouTubeMeta(url: string): Promise<{ title: string; author?: string; thumbnail?: string; videoId: string } | null> {
   const videoId = extractYouTubeId(url);
   if (!videoId) return null;
 
   const defaultThumbnail = `https://img.youtube.com/vi/${videoId}/hqdefault.jpg`;
+  const targetUrl = `https://www.youtube.com/watch?v=${videoId}`;
 
+  // 1. Check YouTube Data API v3 key (if provided via VITE_YOUTUBE_API_KEY)
+  const apiKey = (import.meta as any)?.env?.VITE_YOUTUBE_API_KEY;
+  if (apiKey) {
+    try {
+      const apiRes = await fetch(`https://www.googleapis.com/youtube/v3/videos?part=snippet&id=${videoId}&key=${apiKey}`);
+      if (apiRes.ok) {
+        const data = await apiRes.json();
+        if (data.items && data.items.length > 0) {
+          const item = data.items[0].snippet;
+          return {
+            videoId,
+            title: item.title || `YouTube Video (${videoId})`,
+            author: item.channelTitle || 'YouTube',
+            thumbnail: item.thumbnails?.maxres?.url || item.thumbnails?.high?.url || item.thumbnails?.medium?.url || defaultThumbnail,
+          };
+        }
+      }
+    } catch (err) {
+      console.warn('YouTube Data API v3 request failed:', err);
+    }
+  }
+
+  // 2. Try backend YouTube meta endpoint (/api/youtube/meta)
   try {
-    const oembedUrl = `https://noembed.com/embed?url=${encodeURIComponent(`https://www.youtube.com/watch?v=videoId`)}`;
-    // Use target YouTube URL
-    const targetUrl = `https://noembed.com/embed?url=${encodeURIComponent(`https://www.youtube.com/watch?v=${videoId}`)}`;
-    const response = await fetch(targetUrl, { signal: AbortSignal.timeout(6000) });
+    const backendRes = await fetch(`/api/youtube/meta?id=${videoId}`);
+    if (backendRes.ok) {
+      const data = await backendRes.json();
+      if (data && data.title) {
+        return {
+          videoId,
+          title: data.title,
+          author: data.author || 'YouTube',
+          thumbnail: data.thumbnail || defaultThumbnail,
+        };
+      }
+    }
+  } catch {}
+
+  // 3. Try official YouTube oEmbed API
+  try {
+    const oembedUrl = `https://www.youtube.com/oembed?url=${encodeURIComponent(targetUrl)}&format=json`;
+    const response = await fetch(oembedUrl, { signal: AbortSignal.timeout(5000) });
+    if (response.ok) {
+      const data = await response.json();
+      return {
+        videoId,
+        title: data.title || `YouTube Video (${videoId})`,
+        author: data.author_name || 'YouTube',
+        thumbnail: data.thumbnail_url || defaultThumbnail,
+      };
+    }
+  } catch (err) {
+    // Fall through
+  }
+
+  // 4. Try noembed fallback
+  try {
+    const targetNoembed = `https://noembed.com/embed?url=${encodeURIComponent(targetUrl)}`;
+    const response = await fetch(targetNoembed, { signal: AbortSignal.timeout(5000) });
     if (response.ok) {
       const data = await response.json();
       return {

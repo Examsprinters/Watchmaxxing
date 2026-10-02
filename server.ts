@@ -174,6 +174,62 @@ async function startServer() {
     }
   });
 
+  // 1.5. YouTube Video Metadata Endpoint
+  app.all('/api/youtube/meta', async (req, res) => {
+    const rawUrl = (req.body?.url || req.query?.url || '') as string;
+    const rawId = (req.body?.videoId || req.body?.id || req.query?.id || req.query?.videoId || '') as string;
+
+    const match = rawUrl.match(/(?:youtu\.be\/|youtube\.com\/(?:embed\/|v\/|watch\?v=|watch\?.+&v=|shorts\/|live\/))([\w-]{11})/) || rawId.match(/^[\w-]{11}$/);
+    const videoId = match ? (match[1] || match[0]) : null;
+
+    if (!videoId) {
+      return res.status(400).json({ error: 'Неверный идентификатор видео' });
+    }
+
+    const apiKey = process.env.YOUTUBE_API_KEY || process.env.VITE_YOUTUBE_API_KEY;
+    if (apiKey) {
+      try {
+        const apiRes = await fetch(`https://www.googleapis.com/youtube/v3/videos?part=snippet&id=${videoId}&key=${apiKey}`);
+        if (apiRes.ok) {
+          const data = await apiRes.json() as any;
+          if (data.items && data.items.length > 0) {
+            const snippet = data.items[0].snippet;
+            return res.json({
+              videoId,
+              title: snippet.title || `YouTube Video (${videoId})`,
+              author: snippet.channelTitle || 'YouTube',
+              thumbnail: snippet.thumbnails?.maxres?.url || snippet.thumbnails?.high?.url || snippet.thumbnails?.medium?.url || `https://img.youtube.com/vi/${videoId}/hqdefault.jpg`,
+            });
+          }
+        }
+      } catch (err: any) {
+        console.warn('Backend YouTube Data API v3 error:', err?.message);
+      }
+    }
+
+    // Fallback: Official YouTube oEmbed
+    try {
+      const oembedUrl = `https://www.youtube.com/oembed?url=${encodeURIComponent(`https://www.youtube.com/watch?v=${videoId}`)}&format=json`;
+      const oembedRes = await fetch(oembedUrl);
+      if (oembedRes.ok) {
+        const data = await oembedRes.json() as any;
+        return res.json({
+          videoId,
+          title: data.title || `YouTube Video (${videoId})`,
+          author: data.author_name || 'YouTube',
+          thumbnail: data.thumbnail_url || `https://img.youtube.com/vi/${videoId}/hqdefault.jpg`,
+        });
+      }
+    } catch {}
+
+    return res.json({
+      videoId,
+      title: `YouTube Video (${videoId})`,
+      author: 'YouTube',
+      thumbnail: `https://img.youtube.com/vi/${videoId}/hqdefault.jpg`,
+    });
+  });
+
   // 2. YouTube Official Subtitles / Timed Transcript Endpoint
   function parseSrtToCleanSegments(rawSrt: string) {
     const blocks = rawSrt.trim().replace(/\r\n/g, '\n').replace(/\r/g, '\n').split(/\n\n+/);
