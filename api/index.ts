@@ -34,8 +34,10 @@ app.all('/api/youtube/audio', async (req, res) => {
         try {
           const rapidRes = await fetch(`https://${RAPID_HOST}/dl?id=${videoId}`, {
             headers: {
+              'accept': 'application/json',
               'x-rapidapi-key': RAPID_KEY,
               'x-rapidapi-host': RAPID_HOST,
+              'x-rapidapi-ua': 'RapidAPI-Playground',
             },
             signal: AbortSignal.timeout(6000),
           });
