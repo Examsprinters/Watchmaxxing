@@ -74,70 +74,81 @@ async function startServer() {
 
     const url = `https://www.youtube.com/watch?v=${videoId}`;
 
-    // Pipeline 1: RapidAPI YouTube MP3 converter with polling loop (handles status "processing")
-    try {
-      const RAPID_KEY = process.env.RAPIDAPI_KEY || '08af59befamsh1e80bb5eefce78bp16316ajsn4446807b74c5';
-      const RAPID_HOST = 'youtube-mp36.p.rapidapi.com';
+    // Pipeline 1: RapidAPI YouTube MP3 converter with polling loop (uses server environment RAPIDAPI_KEY)
+    const RAPID_KEY = process.env.RAPIDAPI_KEY;
+    if (RAPID_KEY) {
+      try {
+        const RAPID_HOST = 'youtube-mp36.p.rapidapi.com';
+        let audioDownloadUrl: string | null = null;
 
-      let audioDownloadUrl: string | null = null;
-
-      // RapidAPI conversion often returns status "processing" initially; poll up to 12 times (7 seconds)
-      for (let attempt = 0; attempt < 12; attempt++) {
-        try {
-          const rapidRes = await fetch(`https://${RAPID_HOST}/dl?id=${videoId}`, {
-            headers: {
-              'x-rapidapi-key': RAPID_KEY,
-              'x-rapidapi-host': RAPID_HOST,
-            },
-            signal: AbortSignal.timeout(5000),
-          });
-
-          if (rapidRes.ok) {
-            const rapidData = (await rapidRes.json()) as any;
-            if (rapidData && (rapidData.status === 'ok' || rapidData.link) && rapidData.link) {
-              audioDownloadUrl = rapidData.link;
-              break;
-            }
-          }
-        } catch (e: any) {
-          console.warn(`RapidAPI attempt ${attempt + 1} warning:`, e?.message);
-        }
-        await new Promise(r => setTimeout(r, 600));
-      }
-
-      if (audioDownloadUrl) {
-        const audioFetch = await fetch(audioDownloadUrl);
-        if (audioFetch.ok) {
-          const mp3Buffer = Buffer.from(await audioFetch.arrayBuffer());
-          await new Promise<void>((resolve, reject) => {
-            const ffmpeg = spawn('ffmpeg', [
-              '-y',
-              '-i', 'pipe:0',
-              '-vn',
-              '-ac', '1',
-              '-ar', '16000',
-              '-f', 'wav',
-              wavPath,
-            ]);
-            ffmpeg.stdin.end(mp3Buffer);
-            ffmpeg.on('close', (code) => {
-              if (code === 0 && fs.existsSync(wavPath) && fs.statSync(wavPath).size > 1000) {
-                resolve();
-              } else {
-                reject(new Error(`ffmpeg conversion exit code ${code}`));
-              }
+        // RapidAPI conversion often returns status "processing" initially; poll up to 12 times (7 seconds)
+        for (let attempt = 0; attempt < 12; attempt++) {
+          try {
+            const rapidRes = await fetch(`https://${RAPID_HOST}/dl?id=${videoId}`, {
+              headers: {
+                'x-rapidapi-key': RAPID_KEY,
+                'x-rapidapi-host': RAPID_HOST,
+              },
+              signal: AbortSignal.timeout(5000),
             });
-            ffmpeg.on('error', reject);
-          });
 
-          if (fs.existsSync(wavPath) && fs.statSync(wavPath).size > 1000) {
-            res.setHeader('Content-Type', 'audio/wav');
-            return res.sendFile(wavPath);
+            if (rapidRes.ok) {
+              const rapidData = (await rapidRes.json()) as any;
+              if (rapidData && (rapidData.status === 'ok' || rapidData.link) && rapidData.link) {
+                audioDownloadUrl = rapidData.link;
+                break;
+              }
+            }
+          } catch (e: any) {
+            console.warn(`RapidAPI attempt ${attempt + 1} warning:`, e?.message);
+          }
+          await new Promise(r => setTimeout(r, 600));
+        }
+
+        if (audioDownloadUrl) {
+          const audioFetch = await fetch(audioDownloadUrl);
+          if (audioFetch.ok) {
+            const mp3Buffer = Buffer.from(await audioFetch.arrayBuffer());
+            
+            // Try converting to 16kHz WAV via ffmpeg if available
+            try {
+              await new Promise<void>((resolve, reject) => {
+                const ffmpeg = spawn('ffmpeg', [
+                  '-y',
+                  '-i', 'pipe:0',
+                  '-vn',
+                  '-ac', '1',
+                  '-ar', '16000',
+                  '-f', 'wav',
+                  wavPath,
+                ]);
+                ffmpeg.stdin.end(mp3Buffer);
+                ffmpeg.on('close', (code) => {
+                  if (code === 0 && fs.existsSync(wavPath) && fs.statSync(wavPath).size > 1000) {
+                    resolve();
+                  } else {
+                    reject(new Error(`ffmpeg conversion exit code ${code}`));
+                  }
+                });
+                ffmpeg.on('error', reject);
+              });
+
+              if (fs.existsSync(wavPath) && fs.statSync(wavPath).size > 1000) {
+                res.setHeader('Content-Type', 'audio/wav');
+                return res.sendFile(wavPath);
+              }
+            } catch (ffmpegErr) {
+              console.warn('ffmpeg unavailable, returning raw MP3 buffer directly:', ffmpegErr);
+            }
+
+            // Fallback: Return raw MP3 audio buffer (browser Whisper decodes MP3 natively)
+            res.setHeader('Content-Type', 'audio/mpeg');
+            return res.send(mp3Buffer);
           }
         }
+      } catch (rapidErr: any) {
+        console.warn('RapidAPI audio pipeline warning:', rapidErr?.message);
       }
-    } catch (rapidErr: any) {
-      console.warn('RapidAPI audio pipeline warning:', rapidErr?.message);
     }
 
     // Pipeline 2: Cobalt public API fallback

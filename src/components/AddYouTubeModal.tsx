@@ -14,7 +14,7 @@ import {
   FileText
 } from 'lucide-react';
 import { TranscriptSegment, TranscribeProgress } from 'browser-whisper';
-import { extractYouTubeId, fetchYouTubeMeta, getYouTubeThumbnail } from '../utils/youtubeService';
+import { extractYouTubeId, fetchYouTubeMeta, getYouTubeThumbnail, fetchYouTubeSubtitlesClientSide } from '../utils/youtubeService';
 import { DictationSegment, Series, Lesson } from '../types/dictation';
 import { 
   checkBrowserWhisperCapabilities, 
@@ -35,6 +35,22 @@ interface AddYouTubeModalProps {
   }) => void;
   existingSeriesList?: Series[];
   onSelectExistingLesson?: (lesson: Lesson) => void;
+}
+
+function convertToDictationSegments(rawSegments: Array<{ id?: string; start: number; end: number; text: string }>): DictationSegment[] {
+  return rawSegments.map((seg, index) => {
+    const text = (seg.text || '').trim();
+    const words = text.split(/\s+/).filter(Boolean);
+    return {
+      id: seg.id || `seg-${index + 1}`,
+      index,
+      startTime: Math.round(seg.start * 100) / 100,
+      endTime: Math.round(seg.end * 100) / 100,
+      text,
+      cleanText: text.replace(/[^\w\s']/gi, '').toLowerCase(),
+      words,
+    };
+  });
 }
 
 export const AddYouTubeModal: React.FC<AddYouTubeModalProps> = ({
@@ -248,7 +264,7 @@ export const AddYouTubeModal: React.FC<AddYouTubeModalProps> = ({
     }, 250);
 
     try {
-      // Step 1: Check if official studio transcript is already available on YouTube
+      // Step 1: Check if official studio transcript is already available via backend API
       let officialFound = false;
       try {
         const res = await fetch(`/api/youtube/transcript?videoId=${videoId}`);
@@ -267,7 +283,7 @@ export const AddYouTubeModal: React.FC<AddYouTubeModalProps> = ({
                 title: title || `YouTube Video (${videoId})`,
                 videoId,
                 thumbnail: thumbnail || getYouTubeThumbnail(videoId, 'hq'),
-                segments: data.segments,
+                segments: convertToDictationSegments(data.segments),
                 addToCollection: true,
               });
               onClose();
@@ -276,27 +292,67 @@ export const AddYouTubeModal: React.FC<AddYouTubeModalProps> = ({
           }
         }
       } catch {
-        // Fall back to Whisper recognition
+        // Fall back to client-side subtitle extraction
       }
 
       if (isCancelledRef.current) return;
 
-      // Step 2: Download Audio Stream from YouTube
+      // Step 1.5: Client-side direct YouTube subtitle extraction via browser CORS proxy
+      try {
+        setStatusMessage('Поиск официальных или авто-субтитров YouTube...');
+        const clientSegments = await fetchYouTubeSubtitlesClientSide(videoId);
+        if (clientSegments && clientSegments.length > 0) {
+          if (smoothProgressTimerRef.current) clearInterval(smoothProgressTimerRef.current);
+          setStatusMessage(`Субтитры загружены (${clientSegments.length} предложений). Запуск...`);
+          setProgressPercent(100);
+          setProcessStage('done');
+
+          setTimeout(() => {
+            onOpenYouTube({
+              url: `https://www.youtube.com/watch?v=${videoId}`,
+              title: title || `YouTube Video (${videoId})`,
+              videoId,
+              thumbnail: thumbnail || getYouTubeThumbnail(videoId, 'hq'),
+              segments: convertToDictationSegments(clientSegments),
+              addToCollection: true,
+            });
+            onClose();
+          }, 300);
+          return;
+        }
+      } catch (clientErr) {
+        console.warn('Client subtitle fetch warning:', clientErr);
+      }
+
+      if (isCancelledRef.current) return;
+
+      // Step 2: Download Audio Stream from YouTube via secure server endpoint /api/youtube/audio
       setProcessStage('downloading_audio');
       setSmoothProgress(20);
       setStatusMessage('Загрузка аудиопотока...');
 
-      const audioRes = await fetch(`/api/youtube/audio?id=${videoId}`);
-      if (!audioRes.ok) {
-        let errJson: any = null;
-        try { errJson = await audioRes.json(); } catch {}
-        const serverErr = errJson?.error || 'YouTube заблокировал скачивание аудио для этого видео';
-        throw new Error(serverErr);
+      let audioBlob: Blob | null = null;
+
+      try {
+        const audioRes = await fetch(`/api/youtube/audio?id=${videoId}`);
+        if (audioRes.ok) {
+          const resBlob = await audioRes.blob();
+          if (resBlob.size > 1000) {
+            audioBlob = resBlob;
+          }
+        } else {
+          let errJson: any = null;
+          try { errJson = await audioRes.json(); } catch {}
+          if (errJson?.error) {
+            console.warn('Audio endpoint error:', errJson.error);
+          }
+        }
+      } catch (err) {
+        console.warn('Server audio proxy fetch warning:', err);
       }
 
-      const audioBlob = await audioRes.blob();
-      if (audioBlob.size < 1000) {
-        throw new Error('Полученный аудиофайл пуст или поврежден.');
+      if (!audioBlob || audioBlob.size < 1000) {
+        throw new Error('Не удалось получить аудиозапись для этого видео. Откройте плеер без встроенных субтитров или добавьте .srt.');
       }
 
       if (isCancelledRef.current) return;
@@ -616,11 +672,37 @@ export const AddYouTubeModal: React.FC<AddYouTubeModalProps> = ({
 
           {/* Error Message */}
           {error && (
-            <div className="p-3 rounded-2xl bg-red-50 border border-red-200 text-red-700 text-xs flex items-start gap-2 animate-in fade-in">
-              <AlertCircle className="w-4 h-4 shrink-0 text-red-600 mt-0.5" />
-              <div className="flex-1">
-                <span>{error}</span>
+            <div className="p-3.5 rounded-2xl bg-red-50 border border-red-200 text-red-800 text-xs space-y-2 animate-in fade-in">
+              <div className="flex items-start gap-2">
+                <AlertCircle className="w-4 h-4 shrink-0 text-red-600 mt-0.5" />
+                <div className="flex-1 font-medium leading-relaxed">
+                  <span>{error}</span>
+                </div>
               </div>
+
+              {/* Direct fallback action when audio stream cannot be extracted */}
+              {videoId && (
+                <div className="pt-1 flex flex-wrap gap-2">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      onOpenYouTube({
+                        url: `https://www.youtube.com/watch?v=${videoId}`,
+                        title: title || `YouTube Video (${videoId})`,
+                        videoId,
+                        thumbnail: thumbnail || getYouTubeThumbnail(videoId, 'hq'),
+                        segments: [],
+                        addToCollection: true,
+                      });
+                      onClose();
+                    }}
+                    className="px-3.5 py-2 rounded-xl bg-slate-900 hover:bg-slate-800 active:scale-95 text-white font-bold text-xs shadow-md transition-all cursor-pointer flex items-center gap-1.5"
+                  >
+                    <Play className="w-3.5 h-3.5 fill-current text-amber-400" />
+                    <span>Открыть видео в плеере без субтитров</span>
+                  </button>
+                </div>
+              )}
             </div>
           )}
         </div>

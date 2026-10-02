@@ -64,29 +64,7 @@ export async function fetchYouTubeMeta(url: string): Promise<{ title: string; au
   const defaultThumbnail = `https://img.youtube.com/vi/${videoId}/hqdefault.jpg`;
   const targetUrl = `https://www.youtube.com/watch?v=${videoId}`;
 
-  // 1. Check YouTube Data API v3 key (if provided via VITE_YOUTUBE_API_KEY)
-  const apiKey = (import.meta as any)?.env?.VITE_YOUTUBE_API_KEY;
-  if (apiKey) {
-    try {
-      const apiRes = await fetch(`https://www.googleapis.com/youtube/v3/videos?part=snippet&id=${videoId}&key=${apiKey}`);
-      if (apiRes.ok) {
-        const data = await apiRes.json();
-        if (data.items && data.items.length > 0) {
-          const item = data.items[0].snippet;
-          return {
-            videoId,
-            title: item.title || `YouTube Video (${videoId})`,
-            author: item.channelTitle || 'YouTube',
-            thumbnail: item.thumbnails?.maxres?.url || item.thumbnails?.high?.url || item.thumbnails?.medium?.url || defaultThumbnail,
-          };
-        }
-      }
-    } catch (err) {
-      console.warn('YouTube Data API v3 request failed:', err);
-    }
-  }
-
-  // 2. Try backend YouTube meta endpoint (/api/youtube/meta)
+  // 1. Try secure backend YouTube meta endpoint (/api/youtube/meta)
   try {
     const backendRes = await fetch(`/api/youtube/meta?id=${videoId}`);
     if (backendRes.ok) {
@@ -145,8 +123,103 @@ export async function fetchYouTubeMeta(url: string): Promise<{ title: string; au
 }
 
 /**
- * Loads the YouTube IFrame API script tag once and resolves when ready.
+ * Fetches YouTube official or auto-generated subtitles directly in the browser
+ * using public CORS proxies and YouTube timedtext JSON3 parser.
+ * Works 100% on Vercel and all deployments without needing server binaries or yt-dlp.
  */
+export async function fetchYouTubeSubtitlesClientSide(videoId: string): Promise<Array<{ id: string; start: number; end: number; text: string }> | null> {
+  const cleanId = extractYouTubeId(videoId) || videoId;
+  if (!cleanId) return null;
+
+  const targetWatchUrl = `https://www.youtube.com/watch?v=${cleanId}`;
+  const proxyEndpoints = [
+    `https://api.allorigins.win/raw?url=${encodeURIComponent(targetWatchUrl)}`,
+    `https://corsproxy.io/?${encodeURIComponent(targetWatchUrl)}`,
+  ];
+
+  for (const proxyUrl of proxyEndpoints) {
+    try {
+      const response = await fetch(proxyUrl, { signal: AbortSignal.timeout(6000) });
+      if (!response.ok) continue;
+      const htmlText = await response.text();
+
+      // Extract captionTracks from ytInitialPlayerResponse
+      const match = htmlText.match(/"captionTracks":\s*(\[[^\]]+\])/);
+      if (!match || !match[1]) continue;
+
+      let tracks: any[] = [];
+      try {
+        tracks = JSON.parse(match[1]);
+      } catch {
+        continue;
+      }
+
+      if (!Array.isArray(tracks) || tracks.length === 0) continue;
+
+      // Prefer English track or first available
+      const targetTrack = tracks.find(t => t.languageCode === 'en' || t.vssId?.includes('.en') || t.vssId?.includes('a.en')) || tracks[0];
+      if (!targetTrack?.baseUrl) continue;
+
+      const trackUrl = targetTrack.baseUrl + '&fmt=json3';
+      const trackProxyUrl = `https://api.allorigins.win/raw?url=${encodeURIComponent(trackUrl)}`;
+
+      const trackRes = await fetch(trackProxyUrl, { signal: AbortSignal.timeout(6000) });
+      if (!trackRes.ok) continue;
+
+      const json3 = await trackRes.json();
+      if (json3 && Array.isArray(json3.events) && json3.events.length > 0) {
+        const segments: Array<{ id: string; start: number; end: number; text: string }> = [];
+
+        for (const ev of json3.events) {
+          if (!ev.segs || !Array.isArray(ev.segs)) continue;
+          const rawText = ev.segs.map((s: any) => s.utf8 || '').join('').trim();
+          
+          const cleaned = rawText
+            .replace(/<[^>]+>/g, '')
+            .replace(/[♪♫#]/g, '')
+            .replace(/\[[^\]]*\]/g, '')
+            .replace(/\([^)]*\)/g, '')
+            .replace(/&amp;/g, '&')
+            .replace(/&lt;/g, '<')
+            .replace(/&gt;/g, '>')
+            .replace(/&quot;/g, '"')
+            .replace(/&#39;/g, "'")
+            .replace(/\s+/g, ' ')
+            .trim();
+
+          if (!cleaned || cleaned === '\n') continue;
+
+          const start = Math.round(((ev.tStartMs || 0) / 1000) * 100) / 100;
+          const duration = Math.round(((ev.dDurationMs || 2200) / 1000) * 100) / 100;
+          const end = Math.round((start + Math.max(0.8, duration)) * 100) / 100;
+
+          const prev = segments[segments.length - 1];
+          if (prev && prev.text.toLowerCase() === cleaned.toLowerCase()) {
+            prev.end = Math.max(prev.end, end);
+          } else if (prev && cleaned.startsWith(prev.text)) {
+            prev.text = cleaned;
+            prev.end = Math.max(prev.end, end);
+          } else {
+            segments.push({
+              id: `seg-${segments.length + 1}`,
+              start,
+              end,
+              text: cleaned,
+            });
+          }
+        }
+
+        if (segments.length > 0) {
+          return segments;
+        }
+      }
+    } catch (err) {
+      console.warn('Client-side subtitle extraction attempt failed:', err);
+    }
+  }
+
+  return null;
+}
 let ytApiPromise: Promise<any> | null = null;
 
 export function loadYouTubeIFrameAPI(): Promise<any> {
