@@ -74,21 +74,39 @@ async function startServer() {
 
     const url = `https://www.youtube.com/watch?v=${videoId}`;
 
-    // Pipeline 1: RapidAPI YouTube MP3 converter -> ffmpeg 16kHz mono WAV
+    // Pipeline 1: RapidAPI YouTube MP3 converter with polling loop (handles status "processing")
     try {
       const RAPID_KEY = process.env.RAPIDAPI_KEY || '08af59befamsh1e80bb5eefce78bp16316ajsn4446807b74c5';
       const RAPID_HOST = 'youtube-mp36.p.rapidapi.com';
 
-      const rapidRes = await fetch(`https://${RAPID_HOST}/dl?id=${videoId}`, {
-        headers: {
-          'x-rapidapi-key': RAPID_KEY,
-          'x-rapidapi-host': RAPID_HOST,
-        },
-      });
+      let audioDownloadUrl: string | null = null;
 
-      const rapidData = (await rapidRes.json()) as any;
-      if (rapidData && rapidData.link) {
-        const audioFetch = await fetch(rapidData.link);
+      // RapidAPI conversion often returns status "processing" initially; poll up to 12 times (7 seconds)
+      for (let attempt = 0; attempt < 12; attempt++) {
+        try {
+          const rapidRes = await fetch(`https://${RAPID_HOST}/dl?id=${videoId}`, {
+            headers: {
+              'x-rapidapi-key': RAPID_KEY,
+              'x-rapidapi-host': RAPID_HOST,
+            },
+            signal: AbortSignal.timeout(5000),
+          });
+
+          if (rapidRes.ok) {
+            const rapidData = (await rapidRes.json()) as any;
+            if (rapidData && (rapidData.status === 'ok' || rapidData.link) && rapidData.link) {
+              audioDownloadUrl = rapidData.link;
+              break;
+            }
+          }
+        } catch (e: any) {
+          console.warn(`RapidAPI attempt ${attempt + 1} warning:`, e?.message);
+        }
+        await new Promise(r => setTimeout(r, 600));
+      }
+
+      if (audioDownloadUrl) {
+        const audioFetch = await fetch(audioDownloadUrl);
         if (audioFetch.ok) {
           const mp3Buffer = Buffer.from(await audioFetch.arrayBuffer());
           await new Promise<void>((resolve, reject) => {
@@ -120,6 +138,71 @@ async function startServer() {
       }
     } catch (rapidErr: any) {
       console.warn('RapidAPI audio pipeline warning:', rapidErr?.message);
+    }
+
+    // Pipeline 2: Cobalt public API fallback
+    try {
+      const cobaltInstances = [
+        'https://cobalt-api.kwi.li',
+        'https://api.cobalt.tools',
+        'https://co.wuk.sh',
+      ];
+
+      for (const instance of cobaltInstances) {
+        try {
+          const cobRes = await fetch(`${instance}/`, {
+            method: 'POST',
+            headers: {
+              'Accept': 'application/json',
+              'Content-Type': 'application/json',
+            },
+            body: JSON.stringify({
+              url: `https://www.youtube.com/watch?v=${videoId}`,
+              downloadMode: 'audio',
+              audioFormat: 'mp3',
+            }),
+            signal: AbortSignal.timeout(6000),
+          });
+
+          if (cobRes.ok) {
+            const cobData = (await cobRes.json()) as any;
+            const link = cobData.url || cobData.link;
+            if (link) {
+              const audioFetch = await fetch(link);
+              if (audioFetch.ok) {
+                const mp3Buffer = Buffer.from(await audioFetch.arrayBuffer());
+                await new Promise<void>((resolve, reject) => {
+                  const ffmpeg = spawn('ffmpeg', [
+                    '-y',
+                    '-i', 'pipe:0',
+                    '-vn',
+                    '-ac', '1',
+                    '-ar', '16000',
+                    '-f', 'wav',
+                    wavPath,
+                  ]);
+                  ffmpeg.stdin.end(mp3Buffer);
+                  ffmpeg.on('close', (code) => {
+                    if (code === 0 && fs.existsSync(wavPath) && fs.statSync(wavPath).size > 1000) {
+                      resolve();
+                    } else {
+                      reject(new Error(`ffmpeg exit code ${code}`));
+                    }
+                  });
+                  ffmpeg.on('error', reject);
+                });
+
+                if (fs.existsSync(wavPath) && fs.statSync(wavPath).size > 1000) {
+                  res.setHeader('Content-Type', 'audio/wav');
+                  return res.sendFile(wavPath);
+                }
+              }
+            }
+          }
+        } catch {}
+      }
+    } catch (cobErr: any) {
+      console.warn('Cobalt API pipeline warning:', cobErr?.message);
     }
 
     // Pipeline 2: yt-dlp local fallback
