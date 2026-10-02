@@ -881,7 +881,15 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
           ? activeWordIndexRef.current 
           : (fallbackIdx !== -1 ? fallbackIdx : 0));
       setActiveWordIndex(focusIdx);
-      // In easy/medium: highlight word card visually, do NOT steal focus into text input so V and all hotkeys work!
+      if (practiceInputMethodRef.current === 'type' && focusIdx !== -1) {
+        setTimeout(() => {
+          const el = wordInputRefs.current[focusIdx];
+          if (el) {
+            el.focus();
+            el.setSelectionRange(el.value.length, el.value.length);
+          }
+        }, 40);
+      }
     } else {
       setTimeout(() => {
         inputRef.current?.focus();

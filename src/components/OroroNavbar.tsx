@@ -27,8 +27,8 @@ export const OroroNavbar: React.FC<OroroNavbarProps> = ({
           className="flex items-center gap-3 cursor-pointer group select-none shrink-0"
           title="На главную"
         >
-          <div className="w-10 h-10 rounded-2xl bg-amber-100/90 text-amber-500 flex items-center justify-center shadow-xs group-hover:scale-105 transition-transform duration-200">
-            <Headphones className="w-5 h-5 fill-amber-500/20" />
+          <div className="w-10 h-10 rounded-2xl bg-blue-100/90 text-blue-600 flex items-center justify-center shadow-xs group-hover:scale-105 transition-transform duration-200">
+            <Headphones className="w-5 h-5 text-blue-600 fill-blue-600/20" />
           </div>
           
           <div className="flex flex-col">
