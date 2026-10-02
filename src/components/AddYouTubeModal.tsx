@@ -352,7 +352,8 @@ export const AddYouTubeModal: React.FC<AddYouTubeModalProps> = ({
       }
 
       if (!audioBlob || audioBlob.size < 1000) {
-        throw new Error('Не удалось получить аудиозапись для этого видео. Откройте плеер без встроенных субтитров или добавьте .srt.');
+        if (smoothProgressTimerRef.current) clearInterval(smoothProgressTimerRef.current);
+        throw new Error('Не удалось извлечь аудиозапись через RapidAPI. Проверьте, добавлен ли RAPIDAPI_KEY в Vercel Environment Variables и выполнен ли Redeploy.');
       }
 
       if (isCancelledRef.current) return;

@@ -4,13 +4,21 @@ import { YoutubeTranscript } from 'youtube-transcript';
 const app = express();
 app.use(express.json());
 
+// Helper to extract 11-char YouTube ID from any input string
+function parseYouTubeId(input: string): string | null {
+  if (!input) return null;
+  const cleaned = input.trim();
+  const match = cleaned.match(/(?:youtu\.be\/|youtube\.com\/(?:embed\/|v\/|watch\?v=|watch\?.+&v=|shorts\/|live\/))([\w-]{11})/) || cleaned.match(/[\w-]{11}/);
+  return match ? (match[1] || match[0]) : null;
+}
+
 // 1. YouTube Audio Stream Endpoint for Vercel Serverless
 app.all('/api/youtube/audio', async (req, res) => {
   const rawUrl = (req.body?.url || req.query?.url || '') as string;
   const rawId = (req.body?.videoId || req.body?.id || req.query?.id || req.query?.videoId || '') as string;
+  const combined = `${rawUrl} ${rawId}`;
 
-  const match = rawUrl.match(/(?:youtu\.be\/|youtube\.com\/(?:embed\/|v\/|watch\?v=|watch\?.+&v=|shorts\/|live\/))([\w-]{11})/) || rawId.match(/^[\w-]{11}$/);
-  const videoId = match ? (match[1] || match[0]) : null;
+  const videoId = parseYouTubeId(combined);
 
   if (!videoId) {
     return res.status(400).json({ error: 'Неверный идентификатор или ссылка YouTube видео' });
@@ -29,7 +37,7 @@ app.all('/api/youtube/audio', async (req, res) => {
               'x-rapidapi-key': RAPID_KEY,
               'x-rapidapi-host': RAPID_HOST,
             },
-            signal: AbortSignal.timeout(5000),
+            signal: AbortSignal.timeout(6000),
           });
 
           if (rapidRes.ok) {
@@ -44,15 +52,21 @@ app.all('/api/youtube/audio', async (req, res) => {
       }
 
       if (audioDownloadUrl) {
-        const audioFetch = await fetch(audioDownloadUrl);
+        const audioFetch = await fetch(audioDownloadUrl, {
+          headers: {
+            'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36'
+          }
+        });
         if (audioFetch.ok) {
           const mp3Buffer = Buffer.from(await audioFetch.arrayBuffer());
-          res.setHeader('Content-Type', 'audio/mpeg');
-          return res.send(mp3Buffer);
+          if (mp3Buffer.length > 1000) {
+            res.setHeader('Content-Type', 'audio/mpeg');
+            return res.send(mp3Buffer);
+          }
         }
       }
     } catch (rapidErr: any) {
-      console.warn('Vercel RapidAPI error:', rapidErr?.message);
+      console.warn('Vercel RapidAPI audio error:', rapidErr?.message);
     }
   }
 
