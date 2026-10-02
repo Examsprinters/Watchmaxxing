@@ -53,6 +53,41 @@ function convertToDictationSegments(rawSegments: Array<{ id?: string; start: num
   });
 }
 
+function parseSrtOrVtt(content: string): DictationSegment[] {
+  if (!content) return [];
+  const lines = content.split(/\r?\n/);
+  const segments: Array<{ start: number; end: number; text: string }> = [];
+
+  const timeRegex = /(\d{2}:\d{2}:\d{2}[\.,]\d{3}|\d{2}:\d{2}[\.,]\d{3})\s*-->\s*(\d{2}:\d{2}:\d{2}[\.,]\d{3}|\d{2}:\d{2}[\.,]\d{3})/;
+
+  const parseSec = (t: string) => {
+    const parts = t.replace(',', '.').split(':');
+    if (parts.length === 3) return parseFloat(parts[0]) * 3600 + parseFloat(parts[1]) * 60 + parseFloat(parts[2]);
+    return parseFloat(parts[0]) * 60 + parseFloat(parts[1]);
+  };
+
+  for (let i = 0; i < lines.length; i++) {
+    const match = lines[i].match(timeRegex);
+    if (match) {
+      const start = parseSec(match[1]);
+      const end = parseSec(match[2]);
+      let textLines: string[] = [];
+      let j = i + 1;
+      while (j < lines.length && lines[j].trim() !== '' && !lines[j].match(timeRegex)) {
+        const cleaned = lines[j].replace(/<[^>]+>/g, '').trim();
+        if (cleaned) textLines.push(cleaned);
+        j++;
+      }
+      const text = textLines.join(' ').trim();
+      if (text && end > start) {
+        segments.push({ start, end, text });
+      }
+    }
+  }
+
+  return convertToDictationSegments(segments);
+}
+
 export const AddYouTubeModal: React.FC<AddYouTubeModalProps> = ({
   isOpen,
   onClose,
@@ -422,10 +457,82 @@ export const AddYouTubeModal: React.FC<AddYouTubeModalProps> = ({
     }
   };
 
-  const handleOpenExisting = () => {
-    if (existingLessonMatch && onSelectExistingLesson) {
-      onSelectExistingLesson(existingLessonMatch.episode);
+  // Handle local file upload (.mp3, .m4a, .wav, .srt, .vtt)
+  const handleLocalFileSelect = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+
+    setError(null);
+    setIsProcessing(true);
+    setProcessStage('loading_model');
+    setProgressPercent(10);
+    setStatusMessage(`Чтение файла ${file.name}...`);
+
+    try {
+      // Check if subtitle file (.srt / .vtt)
+      if (file.name.endsWith('.srt') || file.name.endsWith('.vtt')) {
+        const text = await file.text();
+        const segments = parseSrtOrVtt(text);
+        if (segments.length === 0) {
+          throw new Error('Не удалось прочитать субтитры из этого файла. Проверьте формат SRT.');
+        }
+
+        const cleanId = videoId || extractYouTubeId(url) || 'local-file';
+        onOpenYouTube({
+          url: url.trim() || `https://www.youtube.com/watch?v=${cleanId}`,
+          title: title || file.name.replace(/\.[^/.]+$/, ''),
+          videoId: cleanId,
+          thumbnail: thumbnail || (cleanId !== 'local-file' ? getYouTubeThumbnail(cleanId, 'hq') : ''),
+          segments,
+          addToCollection: true,
+        });
+        onClose();
+        return;
+      }
+
+      // Audio / Video file -> Transcribe with Whisper
+      const chosenModel = modelTier === 'fast' ? 'whisper-base' : 'whisper-small';
+      const modelLabel = modelTier === 'fast' ? 'Whisper Base (~136 МБ)' : 'Whisper Small (~510 МБ)';
+      setStatusMessage(`Запуск нейросети ${modelLabel} для файла ${file.name}...`);
+
+      const result = await transcribeMediaFileInBrowser({
+        file,
+        model: chosenModel,
+        language: 'en',
+        onProgress: (p: TranscribeProgress) => {
+          setStatusMessage('Распознавание речи через Whisper...');
+          const pct = typeof p.progress === 'number' ? (p.progress <= 1 ? Math.round(p.progress * 100) : Math.round(p.progress)) : 20;
+          setProgressPercent(Math.min(98, Math.max(10, pct)));
+        },
+        onSegment: (seg: any) => {
+          setLiveSegments(prev => [...prev, {
+            id: `seg-${prev.length + 1}`,
+            start: seg.start,
+            end: seg.end,
+            text: seg.text,
+          }]);
+        },
+      });
+
+      if (!result.segments || result.segments.length === 0) {
+        throw new Error('Нейросеть не смогла распознать речь в этом файле.');
+      }
+
+      const cleanId = videoId || extractYouTubeId(url) || 'local-file';
+      onOpenYouTube({
+        url: url.trim() || `https://www.youtube.com/watch?v=${cleanId}`,
+        title: title || file.name.replace(/\.[^/.]+$/, ''),
+        videoId: cleanId,
+        thumbnail: thumbnail || (cleanId !== 'local-file' ? getYouTubeThumbnail(cleanId, 'hq') : ''),
+        segments: result.segments,
+        addToCollection: true,
+      });
       onClose();
+    } catch (err: any) {
+      console.warn('Local file processing error:', err);
+      setError(err?.message || 'Ошибка обработки файла.');
+      setIsProcessing(false);
+      setProcessStage('idle');
     }
   };
 
@@ -492,19 +599,33 @@ export const AddYouTubeModal: React.FC<AddYouTubeModalProps> = ({
               </button>
             </div>
 
-            {/* Quick sample link */}
-            {!url && (
-              <div className="flex items-center gap-1.5 text-[11px] text-slate-500 pt-0.5">
-                <span className="text-slate-400">Пример:</span>
-                <button
-                  type="button"
-                  onClick={() => setUrl('https://www.youtube.com/watch?v=dQw4w9WgXcQ')}
-                  className="px-2 py-0.5 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-700 transition cursor-pointer"
-                >
-                  Rick Astley (Never Gonna Give You Up)
-                </button>
-              </div>
-            )}
+            {/* Quick sample link or Local file upload */}
+            <div className="flex flex-wrap items-center justify-between gap-1 text-[11px] text-slate-500 pt-0.5">
+              {!url ? (
+                <div className="flex items-center gap-1 text-[11px] text-slate-500">
+                  <span className="text-slate-400">Пример:</span>
+                  <button
+                    type="button"
+                    onClick={() => setUrl('https://www.youtube.com/watch?v=dQw4w9WgXcQ')}
+                    className="px-2 py-0.5 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-700 transition cursor-pointer"
+                  >
+                    Rick Astley
+                  </button>
+                </div>
+              ) : <div />}
+
+              <label className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-xl bg-slate-100 hover:bg-slate-200 active:scale-95 text-[11px] font-semibold text-slate-700 cursor-pointer transition-all">
+                <FileText className="w-3.5 h-3.5 text-red-600" />
+                <span>Загрузить .mp3 / .srt файл</span>
+                <input
+                  type="file"
+                  accept="audio/*,video/*,.srt,.vtt,.mp3,.m4a,.wav"
+                  onChange={handleLocalFileSelect}
+                  disabled={isProcessing}
+                  className="hidden"
+                />
+              </label>
+            </div>
           </div>
 
           {/* Model Quality / Speed Selector (Быстрее vs Точнее) */}
@@ -721,7 +842,12 @@ export const AddYouTubeModal: React.FC<AddYouTubeModalProps> = ({
               </button>
               <button
                 type="button"
-                onClick={handleOpenExisting}
+                onClick={() => {
+                  if (existingLessonMatch && onSelectExistingLesson) {
+                    onSelectExistingLesson(existingLessonMatch.episode);
+                    onClose();
+                  }
+                }}
                 className="flex-1 py-3.5 px-5 rounded-2xl bg-slate-900 hover:bg-slate-800 text-white font-bold text-xs sm:text-sm shadow-md active:scale-[0.98] transition-all flex items-center justify-center gap-2 cursor-pointer"
               >
                 <Play className="w-4 h-4 fill-current" />

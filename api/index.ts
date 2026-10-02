@@ -30,7 +30,8 @@ app.all('/api/youtube/audio', async (req, res) => {
       const RAPID_HOST = 'youtube-mp36.p.rapidapi.com';
       let audioDownloadUrl: string | null = null;
 
-      for (let attempt = 0; attempt < 12; attempt++) {
+      // Poll RapidAPI up to 20 attempts (~10 seconds)
+      for (let attempt = 0; attempt < 20; attempt++) {
         try {
           const rapidRes = await fetch(`https://${RAPID_HOST}/dl?id=${videoId}`, {
             headers: {
@@ -39,7 +40,7 @@ app.all('/api/youtube/audio', async (req, res) => {
               'x-rapidapi-host': RAPID_HOST,
               'x-rapidapi-ua': 'RapidAPI-Playground',
             },
-            signal: AbortSignal.timeout(6000),
+            signal: AbortSignal.timeout(5000),
           });
 
           if (rapidRes.ok) {
@@ -50,29 +51,35 @@ app.all('/api/youtube/audio', async (req, res) => {
             }
           }
         } catch {}
-        await new Promise(r => setTimeout(r, 600));
+        await new Promise(r => setTimeout(r, 500));
       }
 
       if (audioDownloadUrl) {
-        const audioFetch = await fetch(audioDownloadUrl, {
-          headers: {
-            'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36'
+        try {
+          const audioFetch = await fetch(audioDownloadUrl, {
+            headers: {
+              'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36',
+            },
+            signal: AbortSignal.timeout(8000),
+          });
+          if (audioFetch.ok) {
+            const mp3Buffer = Buffer.from(await audioFetch.arrayBuffer());
+            if (mp3Buffer.length > 1000) {
+              res.setHeader('Content-Type', 'audio/mpeg');
+              return res.send(mp3Buffer);
+            }
           }
-        });
-        if (audioFetch.ok) {
-          const mp3Buffer = Buffer.from(await audioFetch.arrayBuffer());
-          if (mp3Buffer.length > 1000) {
-            res.setHeader('Content-Type', 'audio/mpeg');
-            return res.send(mp3Buffer);
-          }
-        }
+        } catch {}
+
+        // Fallback: Redirect browser directly to audio download link
+        return res.redirect(302, audioDownloadUrl);
       }
     } catch (rapidErr: any) {
       console.warn('Vercel RapidAPI audio error:', rapidErr?.message);
     }
   }
 
-  // Fallback 1: Piped API audio extraction (Direct YouTube CDN audio streams without keys)
+  // Fallback 1: Piped API audio extraction (Direct YouTube CDN audio streams)
   try {
     const pipedInstances = [
       'https://pipedapi.kavin.rocks',
@@ -87,17 +94,19 @@ app.all('/api/youtube/audio', async (req, res) => {
         if (pipedRes.ok) {
           const pipedData = (await pipedRes.json()) as any;
           if (pipedData && Array.isArray(pipedData.audioStreams) && pipedData.audioStreams.length > 0) {
-            // Sort by quality/bitrate or pick first
             const audioStream = pipedData.audioStreams[0];
             if (audioStream?.url) {
-              const audioFetch = await fetch(audioStream.url, { signal: AbortSignal.timeout(10000) });
-              if (audioFetch.ok) {
-                const audioBuffer = Buffer.from(await audioFetch.arrayBuffer());
-                if (audioBuffer.length > 1000) {
-                  res.setHeader('Content-Type', audioStream.mimeType || 'audio/webm');
-                  return res.send(audioBuffer);
+              try {
+                const audioFetch = await fetch(audioStream.url, { signal: AbortSignal.timeout(8000) });
+                if (audioFetch.ok) {
+                  const audioBuffer = Buffer.from(await audioFetch.arrayBuffer());
+                  if (audioBuffer.length > 1000) {
+                    res.setHeader('Content-Type', audioStream.mimeType || 'audio/webm');
+                    return res.send(audioBuffer);
+                  }
                 }
-              }
+              } catch {}
+              return res.redirect(302, audioStream.url);
             }
           }
         }
@@ -106,6 +115,30 @@ app.all('/api/youtube/audio', async (req, res) => {
   } catch (pipedErr: any) {
     console.warn('Piped API audio pipeline warning:', pipedErr?.message);
   }
+
+  // Fallback 2: Invidious API adaptive audio streams
+  try {
+    const invidiousInstances = [
+      'https://inv.tux.pizza',
+      'https://invidious.nerdvpn.de',
+      'https://invidious.drgdm.in',
+    ];
+
+    for (const inv of invidiousInstances) {
+      try {
+        const invRes = await fetch(`${inv}/api/v1/videos/${videoId}`, { signal: AbortSignal.timeout(5000) });
+        if (invRes.ok) {
+          const invData = (await invRes.json()) as any;
+          if (invData && Array.isArray(invData.adaptiveFormats)) {
+            const audioFormat = invData.adaptiveFormats.find((f: any) => f.type && f.type.includes('audio/'));
+            if (audioFormat?.url) {
+              return res.redirect(302, audioFormat.url);
+            }
+          }
+        }
+      } catch {}
+    }
+  } catch {}
 
   // Fallback 2: Cobalt API
   try {
