@@ -2635,10 +2635,24 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
       const activeEl = document.activeElement;
-      const isInputActive = activeEl && (activeEl.tagName === 'INPUT' || activeEl.tagName === 'TEXTAREA');
+      const isInputActive = activeEl && (
+        activeEl.tagName === 'INPUT' || 
+        activeEl.tagName === 'TEXTAREA' || 
+        activeEl.tagName === 'SELECT' ||
+        (activeEl as HTMLElement).isContentEditable ||
+        activeEl.getAttribute('contenteditable') === 'true'
+      );
 
-      // Inside input:
+      // If user is typing in ANY input field:
       if (isInputActive) {
+        const isDictationInput = activeEl?.getAttribute('data-word-input') === 'true' || activeEl?.id === 'normal-dictation-input';
+
+        // If typing in a modal, search bar, or general input (NOT a dictation box), DO NOT intercept hotkeys!
+        if (!isDictationInput) {
+          return;
+        }
+
+        // Inside player dictation input box:
         if (e.altKey && (e.key === 'v' || e.key === 'V' || e.key === 'м' || e.key === 'М')) {
           e.preventDefault();
           if (voiceState === 'listening') {
@@ -2648,9 +2662,12 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
           }
           return;
         }
+
         if (activeEl.getAttribute('data-word-input') === 'true') {
           return; // handled by handleWordKeyDown on the inline input
         }
+
+        // Normal difficulty single input box:
         if (e.key === 'Enter') {
           e.preventDefault();
           handleCheckTranscription();
@@ -2662,6 +2679,17 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
           replayCurrentCue(1.0);
         } else if (e.key === 'Escape') {
           (activeEl as HTMLElement).blur();
+        }
+        return;
+      }
+
+      // If any modal/dialog overlay is open on the screen, ignore video player hotkeys completely
+      const isModalOpenOnPage = isHelpOpen || isSettingsOpen || isSubtitleMenuOpen || Boolean(document.querySelector('.fixed.inset-0'));
+      if (isModalOpenOnPage) {
+        if (e.key === 'Escape') {
+          if (isHelpOpen) setIsHelpOpen(false);
+          if (isSettingsOpen) setIsSettingsOpen(false);
+          if (isSubtitleMenuOpen) setIsSubtitleMenuOpen(false);
         }
         return;
       }
