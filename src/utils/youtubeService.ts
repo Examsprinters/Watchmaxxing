@@ -88,7 +88,7 @@ export async function fetchYouTubeMeta(url: string): Promise<{ title: string; au
       const data = await response.json();
       return {
         videoId,
-        title: data.title || `YouTube Video (${videoId})`,
+        title: data.title || 'YouTube видео',
         author: data.author_name || 'YouTube',
         thumbnail: data.thumbnail_url || defaultThumbnail,
       };
@@ -105,7 +105,7 @@ export async function fetchYouTubeMeta(url: string): Promise<{ title: string; au
       const data = await response.json();
       return {
         videoId,
-        title: data.title || `YouTube Video (${videoId})`,
+        title: data.title || 'YouTube видео',
         author: data.author_name || 'YouTube',
         thumbnail: data.thumbnail_url || defaultThumbnail,
       };
@@ -116,7 +116,7 @@ export async function fetchYouTubeMeta(url: string): Promise<{ title: string; au
 
   return {
     videoId,
-    title: `YouTube Video (${videoId})`,
+    title: 'YouTube видео',
     author: 'YouTube',
     thumbnail: defaultThumbnail,
   };

@@ -1,5 +1,5 @@
 import React, { useEffect } from 'react';
-import { X, HelpCircle, Sparkles } from 'lucide-react';
+import { X, HelpCircle, Languages } from 'lucide-react';
 
 interface PlayerControlsHelpModalProps {
   isOpen: boolean;
@@ -194,7 +194,7 @@ export const PlayerControlsHelpModal: React.FC<PlayerControlsHelpModalProps> = (
         <div className="mt-6 pt-4 border-t border-white/10 flex flex-wrap items-center justify-between gap-3 text-xs text-white/50 relative z-10">
           <div className="flex items-center gap-2">
             <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-xl bg-white/5 text-sky-200">
-              <Sparkles className="w-3.5 h-3.5 text-sky-400" />
+              <Languages className="w-3.5 h-3.5 text-sky-400" />
               <span>Двойные субтитры (EN + RU)</span>
             </span>
             <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-xl bg-white/5 text-cyan-200">

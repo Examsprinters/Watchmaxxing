@@ -5,7 +5,7 @@ import {
   Check, 
   Clock, 
   Users, 
-  Sparkles, 
+  Star, 
   MessageSquare, 
   ArrowRight,
   ShieldCheck,
@@ -116,7 +116,7 @@ export const BookingSection: React.FC = () => {
           >
             {f.highlighted && (
               <div className="absolute -top-3 left-1/2 -translate-x-1/2 px-3 py-0.5 rounded-full bg-amber-400 text-stone-950 text-[10px] font-bold tracking-wider uppercase shadow-md flex items-center gap-1">
-                <Sparkles className="w-3 h-3 fill-current" />
+                <Star className="w-3 h-3 fill-current" />
                 <span>Рекомендуем</span>
               </div>
             )}

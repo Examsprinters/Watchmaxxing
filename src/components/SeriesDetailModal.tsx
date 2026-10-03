@@ -3,7 +3,6 @@ import {
   X, 
   Play, 
   Clock, 
-  Sparkles, 
   Tv, 
   CheckCircle2, 
   Film, 

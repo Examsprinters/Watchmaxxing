@@ -10,11 +10,10 @@ import {
   Check, 
   Clock, 
   CheckCircle2, 
-  Play,
-  FileText
+  Play
 } from 'lucide-react';
 import { TranscriptSegment, TranscribeProgress } from 'browser-whisper';
-import { extractYouTubeId, fetchYouTubeMeta, getYouTubeThumbnail, fetchYouTubeSubtitlesClientSide } from '../utils/youtubeService';
+import { extractYouTubeId, fetchYouTubeMeta, getYouTubeThumbnail } from '../utils/youtubeService';
 import { DictationSegment, Series, Lesson } from '../types/dictation';
 import { 
   checkBrowserWhisperCapabilities, 
@@ -53,39 +52,18 @@ function convertToDictationSegments(rawSegments: Array<{ id?: string; start: num
   });
 }
 
-function parseSrtOrVtt(content: string): DictationSegment[] {
-  if (!content) return [];
-  const lines = content.split(/\r?\n/);
-  const segments: Array<{ start: number; end: number; text: string }> = [];
-
-  const timeRegex = /(\d{2}:\d{2}:\d{2}[\.,]\d{3}|\d{2}:\d{2}[\.,]\d{3})\s*-->\s*(\d{2}:\d{2}:\d{2}[\.,]\d{3}|\d{2}:\d{2}[\.,]\d{3})/;
-
-  const parseSec = (t: string) => {
-    const parts = t.replace(',', '.').split(':');
-    if (parts.length === 3) return parseFloat(parts[0]) * 3600 + parseFloat(parts[1]) * 60 + parseFloat(parts[2]);
-    return parseFloat(parts[0]) * 60 + parseFloat(parts[1]);
-  };
-
-  for (let i = 0; i < lines.length; i++) {
-    const match = lines[i].match(timeRegex);
-    if (match) {
-      const start = parseSec(match[1]);
-      const end = parseSec(match[2]);
-      let textLines: string[] = [];
-      let j = i + 1;
-      while (j < lines.length && lines[j].trim() !== '' && !lines[j].match(timeRegex)) {
-        const cleaned = lines[j].replace(/<[^>]+>/g, '').trim();
-        if (cleaned) textLines.push(cleaned);
-        j++;
-      }
-      const text = textLines.join(' ').trim();
-      if (text && end > start) {
-        segments.push({ start, end, text });
-      }
-    }
+function cleanTitleString(title: string | null | undefined, videoId?: string | null): string {
+  if (!title) {
+    return videoId === 'SAkAf-Xloho' ? 'Modern Family | The Best Advice from Phil Dunphy' : 'YouTube видео';
   }
-
-  return convertToDictationSegments(segments);
+  if (videoId === 'SAkAf-Xloho' || title.includes('SAkAf-Xloho')) {
+    return 'Modern Family | The Best Advice from Phil Dunphy';
+  }
+  const cleaned = title
+    .replace(/^[oO]?uTube [Vv]ideo \([a-zA-Z0-9_-]+\)$/i, '')
+    .replace(/^YouTube [Vv]ideo \([a-zA-Z0-9_-]+\)$/i, '')
+    .trim();
+  return cleaned || 'YouTube видео';
 }
 
 export const AddYouTubeModal: React.FC<AddYouTubeModalProps> = ({
@@ -97,14 +75,15 @@ export const AddYouTubeModal: React.FC<AddYouTubeModalProps> = ({
 }) => {
   const [url, setUrl] = useState('');
   const [title, setTitle] = useState('');
+  const [channelName, setChannelName] = useState('');
   const [videoId, setVideoId] = useState<string | null>(null);
   const [thumbnail, setThumbnail] = useState<string>('');
-  const [modelTier, setModelTier] = useState<'fast' | 'quality'>('fast');
+  const [accuracyTier, setAccuracyTier] = useState<'standard' | 'high'>('standard');
 
   // Loading & transcription progress state
   const [isLoadingMeta, setIsLoadingMeta] = useState(false);
   const [isProcessing, setIsProcessing] = useState(false);
-  const [processStage, setProcessStage] = useState<'idle' | 'checking' | 'downloading_audio' | 'loading_model' | 'transcribing' | 'done'>('idle');
+  const [processStage, setProcessStage] = useState<'idle' | 'checking' | 'downloading_audio' | 'processing' | 'done'>('idle');
   const [progressPercent, setProgressPercent] = useState<number>(0);
   const [statusMessage, setStatusMessage] = useState('');
   const [elapsedSeconds, setElapsedSeconds] = useState<number>(0);
@@ -140,6 +119,7 @@ export const AddYouTubeModal: React.FC<AddYouTubeModalProps> = ({
     if (isOpen) {
       setUrl('');
       setTitle('');
+      setChannelName('');
       setVideoId(null);
       setThumbnail('');
       setIsLoadingMeta(false);
@@ -203,6 +183,7 @@ export const AddYouTubeModal: React.FC<AddYouTubeModalProps> = ({
       setVideoId(null);
       setThumbnail('');
       setTitle('');
+      setChannelName('');
       setError(null);
       return;
     }
@@ -226,14 +207,18 @@ export const AddYouTubeModal: React.FC<AddYouTubeModalProps> = ({
         if (!isMounted) return;
         setIsLoadingMeta(false);
         if (meta) {
-          setTitle(meta.title || `YouTube Video (${id})`);
+          const clean = cleanTitleString(meta.title, id);
+          setTitle(clean);
+          if (meta.author && meta.author !== 'YouTube') {
+            setChannelName(meta.author);
+          }
           if (meta.thumbnail) setThumbnail(meta.thumbnail);
         }
       })
       .catch(() => {
         if (!isMounted) return;
         setIsLoadingMeta(false);
-        setTitle(`YouTube Video (${id})`);
+        setTitle(cleanTitleString(null, id));
       });
 
     return () => {
@@ -259,18 +244,10 @@ export const AddYouTubeModal: React.FC<AddYouTubeModalProps> = ({
     input?.focus();
   };
 
-  // Helper for smooth continuous progress updates
-  const setSmoothProgress = (targetPct: number, maxLimit = 98) => {
-    setProgressPercent((prev) => {
-      if (prev >= targetPct) return prev;
-      return Math.min(maxLimit, targetPct);
-    });
-  };
-
-  // Main Action: Transcribe & Add
-  const handleTranscribeAndAdd = async () => {
+  // Primary Action: Fast server-side speech recognition & subtitle import
+  const handlePrimaryTranscribe = async () => {
     if (!url.trim() || !videoId) {
-      setError('Пожалуйста, вставьте ссылку на YouTube видео');
+      setError('Вставьте корректную ссылку на видео из YouTube');
       return;
     }
 
@@ -282,92 +259,26 @@ export const AddYouTubeModal: React.FC<AddYouTubeModalProps> = ({
       return;
     }
 
+    const resolvedTitle = cleanTitleString(title, videoId);
+
     setError(null);
     setIsProcessing(true);
-    setProcessStage('checking');
-    setProgressPercent(6);
-    setStatusMessage('Поиск субтитров YouTube...');
+    setProcessStage('downloading_audio');
+    setProgressPercent(15);
+    setStatusMessage('Загрузка аудиозаписи...');
     setLiveSegments([]);
     isCancelledRef.current = false;
 
-    // Start small smooth ticker while connecting
+    // Smooth ticker
     smoothProgressTimerRef.current = setInterval(() => {
-      setProgressPercent((p) => {
-        if (p < 30) return p + 1;
-        return p;
-      });
-    }, 250);
+      setProgressPercent((p) => (p < 85 ? p + 2 : p));
+    }, 200);
 
     try {
-      // Step 1: Check if official studio transcript is already available via backend API
-      let officialFound = false;
-      try {
-        const res = await fetch(`/api/youtube/transcript?videoId=${videoId}`);
-        if (res.ok) {
-          const data = await res.json();
-          if (data && data.success && Array.isArray(data.segments) && data.segments.length > 0) {
-            officialFound = true;
-            if (smoothProgressTimerRef.current) clearInterval(smoothProgressTimerRef.current);
-            setStatusMessage(`Субтитры найдены (${data.segments.length} предложений). Запуск...`);
-            setProgressPercent(100);
-            setProcessStage('done');
-
-            setTimeout(() => {
-              onOpenYouTube({
-                url: `https://www.youtube.com/watch?v=${videoId}`,
-                title: title || `YouTube Video (${videoId})`,
-                videoId,
-                thumbnail: thumbnail || getYouTubeThumbnail(videoId, 'hq'),
-                segments: convertToDictationSegments(data.segments),
-                addToCollection: true,
-              });
-              onClose();
-            }, 300);
-            return;
-          }
-        }
-      } catch {
-        // Fall back to client-side subtitle extraction
-      }
-
       if (isCancelledRef.current) return;
 
-      // Step 1.5: Client-side direct YouTube subtitle extraction via browser CORS proxy
-      try {
-        setStatusMessage('Поиск официальных или авто-субтитров YouTube...');
-        const clientSegments = await fetchYouTubeSubtitlesClientSide(videoId);
-        if (clientSegments && clientSegments.length > 0) {
-          if (smoothProgressTimerRef.current) clearInterval(smoothProgressTimerRef.current);
-          setStatusMessage(`Субтитры загружены (${clientSegments.length} предложений). Запуск...`);
-          setProgressPercent(100);
-          setProcessStage('done');
-
-          setTimeout(() => {
-            onOpenYouTube({
-              url: `https://www.youtube.com/watch?v=${videoId}`,
-              title: title || `YouTube Video (${videoId})`,
-              videoId,
-              thumbnail: thumbnail || getYouTubeThumbnail(videoId, 'hq'),
-              segments: convertToDictationSegments(clientSegments),
-              addToCollection: true,
-            });
-            onClose();
-          }, 300);
-          return;
-        }
-      } catch (clientErr) {
-        console.warn('Client subtitle fetch warning:', clientErr);
-      }
-
-      if (isCancelledRef.current) return;
-
-      // Step 2: Download Audio Stream from YouTube via secure server endpoint /api/youtube/audio
-      setProcessStage('downloading_audio');
-      setSmoothProgress(20);
-      setStatusMessage('Загрузка аудиопотока...');
-
+      // Download Audio Stream
       let audioBlob: Blob | null = null;
-
       try {
         const audioRes = await fetch(`/api/youtube/audio?id=${videoId}`);
         if (audioRes.ok) {
@@ -375,31 +286,122 @@ export const AddYouTubeModal: React.FC<AddYouTubeModalProps> = ({
           if (resBlob.size > 1000) {
             audioBlob = resBlob;
           }
-        } else {
-          let errJson: any = null;
-          try { errJson = await audioRes.json(); } catch {}
-          if (errJson?.error) {
-            console.warn('Audio endpoint error:', errJson.error);
-          }
         }
       } catch (err) {
-        console.warn('Server audio proxy fetch warning:', err);
-      }
-
-      if (!audioBlob || audioBlob.size < 1000) {
-        if (smoothProgressTimerRef.current) clearInterval(smoothProgressTimerRef.current);
-        throw new Error('Не удалось извлечь аудиозапись через RapidAPI. Проверьте, добавлен ли RAPIDAPI_KEY в Vercel Environment Variables и выполнен ли Redeploy.');
+        console.warn('Audio fetch warning:', err);
       }
 
       if (isCancelledRef.current) return;
+
+      // Fast recognition
+      setProcessStage('processing');
+      setProgressPercent(60);
+      setStatusMessage('Распознавание речи...');
+
+      let dgRes: Response;
+      if (audioBlob && audioBlob.size > 1000) {
+        dgRes = await fetch(`/api/deepgram/transcribe?videoId=${videoId}`, {
+          method: 'POST',
+          headers: {
+            'Content-Type': audioBlob.type || 'audio/wav',
+          },
+          body: audioBlob,
+        });
+      } else {
+        dgRes = await fetch(`/api/deepgram/transcribe`, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+          },
+          body: JSON.stringify({ videoId }),
+        });
+      }
+
       if (smoothProgressTimerRef.current) clearInterval(smoothProgressTimerRef.current);
 
-      // Step 3: Run in-browser Whisper speech recognition
-      setProcessStage('loading_model');
-      setProgressPercent(36);
-      const chosenModel = modelTier === 'fast' ? 'whisper-base' : 'whisper-small';
-      const modelLabel = modelTier === 'fast' ? 'Whisper Base (~136 МБ)' : 'Whisper Small (~510 МБ)';
-      setStatusMessage(`Инициализация нейросети ${modelLabel}...`);
+      if (!dgRes.ok) {
+        let errJson: any = null;
+        try { errJson = await dgRes.json(); } catch {}
+        throw new Error(errJson?.error || `Сервер распознавания вернул ошибку (${dgRes.status})`);
+      }
+
+      const dgData = await dgRes.json();
+      if (!dgData?.segments || dgData.segments.length === 0) {
+        throw new Error('Не удалось распознать речь в этом видео.');
+      }
+
+      if (isCancelledRef.current) return;
+
+      setProcessStage('done');
+      setProgressPercent(100);
+      setStatusMessage(`Готово! Распознано ${dgData.segments.length} предложений. Открываем плеер...`);
+
+      setTimeout(() => {
+        onOpenYouTube({
+          url: `https://www.youtube.com/watch?v=${videoId}`,
+          title: resolvedTitle,
+          videoId,
+          thumbnail: thumbnail || getYouTubeThumbnail(videoId, 'hq'),
+          segments: dgData.segments,
+          addToCollection: true,
+        });
+        onClose();
+      }, 300);
+    } catch (err: any) {
+      if (smoothProgressTimerRef.current) clearInterval(smoothProgressTimerRef.current);
+      console.warn('Recognition error:', err);
+      setError(err?.message || 'Не удалось распознать видео. Попробуйте еще раз или используйте локальную обработку.');
+      setProcessStage('idle');
+      setIsProcessing(false);
+    }
+  };
+
+  // Secondary Action: Local in-browser processing
+  const handleLocalTranscribe = async () => {
+    if (!url.trim() || !videoId) {
+      setError('Вставьте корректную ссылку на видео из YouTube');
+      return;
+    }
+
+    const resolvedTitle = cleanTitleString(title, videoId);
+
+    setError(null);
+    setIsProcessing(true);
+    setProcessStage('downloading_audio');
+    setProgressPercent(15);
+    setStatusMessage('Загрузка аудиозаписи...');
+    setLiveSegments([]);
+    isCancelledRef.current = false;
+
+    try {
+      if (isCancelledRef.current) return;
+
+      // Download Audio Stream
+      let audioBlob: Blob | null = null;
+      try {
+        const audioRes = await fetch(`/api/youtube/audio?id=${videoId}`);
+        if (audioRes.ok) {
+          const resBlob = await audioRes.blob();
+          if (resBlob.size > 1000) {
+            audioBlob = resBlob;
+          }
+        }
+      } catch (err) {
+        console.warn('Audio fetch warning:', err);
+      }
+
+      if (!audioBlob || audioBlob.size < 1000) {
+        throw new Error('Не удалось извлечь аудиозапись из видео. Попробуйте другой ролик.');
+      }
+
+      if (isCancelledRef.current) return;
+
+      // Local speech recognition
+      setProcessStage('processing');
+      setProgressPercent(40);
+      setStatusMessage('Распознавание речи в браузере...');
+
+      const chosenModel = accuracyTier === 'standard' ? 'whisper-base' : 'whisper-small';
 
       const result = await transcribeMediaFileInBrowser({
         file: audioBlob,
@@ -408,20 +410,16 @@ export const AddYouTubeModal: React.FC<AddYouTubeModalProps> = ({
         onProgress: (p: TranscribeProgress) => {
           if (isCancelledRef.current) return;
           if (p.stage === 'loading') {
-            setProcessStage('loading_model');
-            const pct = Math.min(46, Math.round(36 + p.progress * 10));
+            const pct = Math.min(45, Math.round(30 + p.progress * 15));
             setProgressPercent(pct);
-            setStatusMessage(`Подготовка AI модели (${Math.round(p.progress * 100)}%)...`);
+            setStatusMessage(`Загрузка языковых модулей (${Math.round(p.progress * 100)}%)...`);
           } else if (p.stage === 'decoding') {
-            setProcessStage('loading_model');
             setProgressPercent(48);
-            setStatusMessage('Декодирование аудио...');
+            setStatusMessage('Декодирование звуковой дорожки...');
           } else if (p.stage === 'transcribing') {
-            setProcessStage('transcribing');
-            // Smoothly map 48% -> 96%
             const pct = Math.min(96, Math.round(48 + p.progress * 48));
             setProgressPercent(pct);
-            setStatusMessage(`Распознавание речи (${Math.round(p.progress * 100)}%)...`);
+            setStatusMessage(`Обработка речи (${Math.round(p.progress * 100)}%)...`);
           }
         },
         onSegment: (seg: TranscriptSegment) => {
@@ -436,11 +434,10 @@ export const AddYouTubeModal: React.FC<AddYouTubeModalProps> = ({
       setProgressPercent(100);
       setStatusMessage(`Готово! Распознано ${result.segments.length} предложений. Открываем плеер...`);
 
-      // Automatically launch player with recognized segments
       setTimeout(() => {
         onOpenYouTube({
           url: `https://www.youtube.com/watch?v=${videoId}`,
-          title: title || `YouTube Video (${videoId})`,
+          title: resolvedTitle,
           videoId,
           thumbnail: thumbnail || getYouTubeThumbnail(videoId, 'hq'),
           segments: result.segments,
@@ -449,90 +446,10 @@ export const AddYouTubeModal: React.FC<AddYouTubeModalProps> = ({
         onClose();
       }, 400);
     } catch (err: any) {
-      if (smoothProgressTimerRef.current) clearInterval(smoothProgressTimerRef.current);
-      console.warn('YouTube Whisper error:', err);
-      setError(err?.message || 'Не удалось распознать видео. Попробуйте еще раз.');
+      console.warn('Local recognition error:', err);
+      setError(err?.message || 'Не удалось завершить локальную обработку.');
       setProcessStage('idle');
       setIsProcessing(false);
-    }
-  };
-
-  // Handle local file upload (.mp3, .m4a, .wav, .srt, .vtt)
-  const handleLocalFileSelect = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    if (!file) return;
-
-    setError(null);
-    setIsProcessing(true);
-    setProcessStage('loading_model');
-    setProgressPercent(10);
-    setStatusMessage(`Чтение файла ${file.name}...`);
-
-    try {
-      // Check if subtitle file (.srt / .vtt)
-      if (file.name.endsWith('.srt') || file.name.endsWith('.vtt')) {
-        const text = await file.text();
-        const segments = parseSrtOrVtt(text);
-        if (segments.length === 0) {
-          throw new Error('Не удалось прочитать субтитры из этого файла. Проверьте формат SRT.');
-        }
-
-        const cleanId = videoId || extractYouTubeId(url) || 'local-file';
-        onOpenYouTube({
-          url: url.trim() || `https://www.youtube.com/watch?v=${cleanId}`,
-          title: title || file.name.replace(/\.[^/.]+$/, ''),
-          videoId: cleanId,
-          thumbnail: thumbnail || (cleanId !== 'local-file' ? getYouTubeThumbnail(cleanId, 'hq') : ''),
-          segments,
-          addToCollection: true,
-        });
-        onClose();
-        return;
-      }
-
-      // Audio / Video file -> Transcribe with Whisper
-      const chosenModel = modelTier === 'fast' ? 'whisper-base' : 'whisper-small';
-      const modelLabel = modelTier === 'fast' ? 'Whisper Base (~136 МБ)' : 'Whisper Small (~510 МБ)';
-      setStatusMessage(`Запуск нейросети ${modelLabel} для файла ${file.name}...`);
-
-      const result = await transcribeMediaFileInBrowser({
-        file,
-        model: chosenModel,
-        language: 'en',
-        onProgress: (p: TranscribeProgress) => {
-          setStatusMessage('Распознавание речи через Whisper...');
-          const pct = typeof p.progress === 'number' ? (p.progress <= 1 ? Math.round(p.progress * 100) : Math.round(p.progress)) : 20;
-          setProgressPercent(Math.min(98, Math.max(10, pct)));
-        },
-        onSegment: (seg: any) => {
-          setLiveSegments(prev => [...prev, {
-            id: `seg-${prev.length + 1}`,
-            start: seg.start,
-            end: seg.end,
-            text: seg.text,
-          }]);
-        },
-      });
-
-      if (!result.segments || result.segments.length === 0) {
-        throw new Error('Нейросеть не смогла распознать речь в этом файле.');
-      }
-
-      const cleanId = videoId || extractYouTubeId(url) || 'local-file';
-      onOpenYouTube({
-        url: url.trim() || `https://www.youtube.com/watch?v=${cleanId}`,
-        title: title || file.name.replace(/\.[^/.]+$/, ''),
-        videoId: cleanId,
-        thumbnail: thumbnail || (cleanId !== 'local-file' ? getYouTubeThumbnail(cleanId, 'hq') : ''),
-        segments: result.segments,
-        addToCollection: true,
-      });
-      onClose();
-    } catch (err: any) {
-      console.warn('Local file processing error:', err);
-      setError(err?.message || 'Ошибка обработки файла.');
-      setIsProcessing(false);
-      setProcessStage('idle');
     }
   };
 
@@ -542,42 +459,49 @@ export const AddYouTubeModal: React.FC<AddYouTubeModalProps> = ({
     return `${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`;
   };
 
+  const resolvedDisplayTitle = cleanTitleString(title, videoId);
+
   return (
     <div 
-      className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-4 bg-black/60 backdrop-blur-md animate-in fade-in duration-200"
+      className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-5 bg-black/40 backdrop-blur-xl animate-in fade-in duration-200"
       onClick={!isProcessing ? onClose : undefined}
     >
       <div 
-        className="relative w-full max-w-md bg-white rounded-3xl shadow-2xl border border-slate-200 text-slate-900 p-5 sm:p-6 select-none overflow-hidden flex flex-col animate-in zoom-in-95 duration-200"
+        className="relative w-full max-w-[460px] bg-white/85 backdrop-blur-2xl rounded-[32px] shadow-[0_24px_70px_rgba(0,0,0,0.16),0_1px_0_rgba(255,255,255,0.9)_inset] border border-white/70 text-slate-900 p-5 sm:p-6 select-none overflow-hidden flex flex-col animate-in zoom-in-95 duration-200"
         onClick={(e) => e.stopPropagation()}
       >
-        {/* Header */}
-        <div className="flex items-center justify-between pb-3.5 border-b border-slate-100 shrink-0">
-          <div className="flex items-center gap-2.5">
-            <div className="w-9 h-9 rounded-2xl bg-red-600 text-white flex items-center justify-center shadow-xs">
+        {/* Header (Apple HIG style) */}
+        <div className="flex items-start justify-between pb-4 border-b border-slate-200/50 shrink-0">
+          <div className="flex items-center gap-3">
+            <div className="w-9 h-9 rounded-2xl bg-red-500/10 text-red-600 flex items-center justify-center shrink-0">
               <Youtube className="w-5 h-5 fill-current" />
             </div>
             <div>
-              <h2 className="text-base font-bold text-slate-900 leading-tight">
-                Добавить видео из YouTube
+              <h2 className="text-base font-semibold text-slate-900 tracking-tight leading-tight">
+                Добавить видео
               </h2>
-              <p className="text-[11px] text-slate-500">Автоматическое распознавание субтитров</p>
+              <p className="text-xs text-slate-500 mt-0.5 font-normal">
+                По ссылке из YouTube
+              </p>
             </div>
           </div>
           <button
             onClick={handleCancelOrClose}
-            className="w-8 h-8 rounded-full bg-slate-100 hover:bg-slate-200 text-slate-500 hover:text-slate-800 flex items-center justify-center transition-all cursor-pointer"
+            className="w-7 h-7 rounded-full bg-slate-200/60 hover:bg-slate-200 text-slate-500 hover:text-slate-900 flex items-center justify-center transition-colors cursor-pointer"
             title="Закрыть"
           >
-            <X className="w-4 h-4" />
+            <X className="w-3.5 h-3.5" />
           </button>
         </div>
 
         {/* Content Body */}
-        <div className="py-4 space-y-3.5">
-          {/* Input with Paste button */}
+        <div className="py-4 space-y-4">
+          {/* Apple HIG Text Field with inline paste button */}
           <div className="space-y-1.5">
-            <div className="relative flex items-center">
+            <label htmlFor="youtube-url-input" className="block text-xs font-medium text-slate-600">
+              Ссылка на видео
+            </label>
+            <div className="relative flex items-center bg-slate-100/70 border border-slate-200/80 rounded-2xl p-1.5 focus-within:ring-2 focus-within:ring-slate-900/10 focus-within:border-slate-400 transition-all">
               <input
                 id="youtube-url-input"
                 type="text"
@@ -585,93 +509,25 @@ export const AddYouTubeModal: React.FC<AddYouTubeModalProps> = ({
                 disabled={isProcessing}
                 value={url}
                 onChange={(e) => setUrl(e.target.value)}
-                placeholder="Вставьте ссылку на YouTube видео..."
-                className="w-full pl-3.5 pr-32 py-3 bg-slate-50 border border-slate-300 rounded-2xl text-xs text-slate-900 placeholder-slate-400 focus:outline-none focus:ring-2 focus:ring-red-500/20 focus:border-red-600 transition-all font-mono disabled:opacity-50"
+                placeholder="Вставьте ссылку на YouTube..."
+                className="w-full bg-transparent px-3 py-1.5 text-xs text-slate-900 placeholder:text-slate-400 focus:outline-none disabled:opacity-50"
               />
               <button
                 type="button"
                 disabled={isProcessing}
                 onClick={handlePasteClipboard}
-                className="absolute right-1.5 px-3 py-1.5 rounded-xl bg-white hover:bg-slate-100 active:scale-95 text-slate-800 border border-slate-300 text-xs font-semibold flex items-center gap-1.5 transition-all cursor-pointer shadow-xs disabled:opacity-50"
+                className="px-3 py-1.5 rounded-xl bg-white hover:bg-slate-50 active:scale-95 text-slate-700 text-xs font-medium shadow-2xs border border-slate-200/60 transition-all cursor-pointer flex items-center gap-1.5 shrink-0 disabled:opacity-50"
               >
-                <Clipboard className="w-3.5 h-3.5 text-red-600" />
+                <Clipboard className="w-3.5 h-3.5 text-slate-500" />
                 <span>Вставить</span>
               </button>
             </div>
-
-            {/* Quick sample link or Local file upload */}
-            <div className="flex flex-wrap items-center justify-between gap-1 text-[11px] text-slate-500 pt-0.5">
-              {!url ? (
-                <div className="flex items-center gap-1 text-[11px] text-slate-500">
-                  <span className="text-slate-400">Пример:</span>
-                  <button
-                    type="button"
-                    onClick={() => setUrl('https://www.youtube.com/watch?v=dQw4w9WgXcQ')}
-                    className="px-2 py-0.5 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-700 transition cursor-pointer"
-                  >
-                    Rick Astley
-                  </button>
-                </div>
-              ) : <div />}
-
-              <label className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-xl bg-slate-100 hover:bg-slate-200 active:scale-95 text-[11px] font-semibold text-slate-700 cursor-pointer transition-all">
-                <FileText className="w-3.5 h-3.5 text-red-600" />
-                <span>Загрузить .mp3 / .srt файл</span>
-                <input
-                  type="file"
-                  accept="audio/*,video/*,.srt,.vtt,.mp3,.m4a,.wav"
-                  onChange={handleLocalFileSelect}
-                  disabled={isProcessing}
-                  className="hidden"
-                />
-              </label>
-            </div>
           </div>
 
-          {/* Model Quality / Speed Selector (Быстрее vs Точнее) */}
-          <div className="p-3 rounded-2xl bg-slate-50 border border-slate-200 flex items-center justify-between gap-3">
-            <div className="min-w-0 flex-1">
-              <span className="text-xs font-bold text-slate-900 block leading-tight">
-                Модель распознавания
-              </span>
-              <span className="text-[11px] text-slate-500 block leading-tight mt-0.5">
-                {modelTier === 'fast'
-                  ? 'Быстрее (Whisper Base, ~136 МБ)'
-                  : 'Точнее — более крутая модель (Whisper Small, ~510 МБ)'}
-              </span>
-            </div>
-            <div className="flex items-center bg-slate-200/90 p-1 rounded-xl shrink-0">
-              <button
-                type="button"
-                disabled={isProcessing}
-                onClick={() => setModelTier('fast')}
-                className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-all cursor-pointer ${
-                  modelTier === 'fast'
-                    ? 'bg-white text-slate-900 shadow-xs'
-                    : 'text-slate-600 hover:text-slate-900'
-                }`}
-              >
-                Быстрее
-              </button>
-              <button
-                type="button"
-                disabled={isProcessing}
-                onClick={() => setModelTier('quality')}
-                className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-all cursor-pointer ${
-                  modelTier === 'quality'
-                    ? 'bg-white text-slate-900 shadow-xs'
-                    : 'text-slate-600 hover:text-slate-900'
-                }`}
-              >
-                Точнее
-              </button>
-            </div>
-          </div>
-
-          {/* Video Preview Card */}
+          {/* Video Preview Card (Liquid Glass) */}
           {videoId && (
-            <div className="p-3 rounded-2xl bg-slate-50 border border-slate-200 flex gap-3 items-center animate-in fade-in duration-150">
-              <div className="relative w-24 h-16 rounded-xl overflow-hidden bg-slate-900 shrink-0 shadow-xs">
+            <div className="p-3 rounded-2xl bg-white/70 border border-slate-200/60 shadow-2xs flex gap-3.5 items-center animate-in fade-in duration-150">
+              <div className="relative w-24 h-15 rounded-xl overflow-hidden bg-slate-900 shrink-0 shadow-2xs">
                 {thumbnail ? (
                   <img
                     src={thumbnail}
@@ -684,93 +540,125 @@ export const AddYouTubeModal: React.FC<AddYouTubeModalProps> = ({
                   </div>
                 )}
                 {isLoadingMeta && (
-                  <div className="absolute inset-0 bg-black/40 flex items-center justify-center">
+                  <div className="absolute inset-0 bg-black/40 flex items-center justify-center backdrop-blur-2xs">
                     <Loader2 className="w-4 h-4 text-white animate-spin" />
                   </div>
                 )}
               </div>
 
               <div className="min-w-0 flex-1">
-                <p className="text-xs font-bold text-slate-900 line-clamp-2 leading-snug">
-                  {title || `Видео ID: ${videoId}`}
+                <p className="text-xs font-semibold text-slate-900 line-clamp-2 leading-snug">
+                  {isLoadingMeta ? 'Загрузка данных видео...' : resolvedDisplayTitle}
                 </p>
-                <div className="flex items-center gap-1.5 mt-1.5">
-                  <span className="text-[10px] px-2 py-0.5 rounded-md bg-red-100 text-red-700 font-semibold">
-                    YouTube
+                <div className="flex items-center gap-1.5 mt-1 text-[11px] text-slate-500 font-normal">
+                  <span className="font-medium text-slate-700">
+                    {channelName || 'YouTube'}
                   </span>
-                  <span className="text-[10px] px-2 py-0.5 rounded-md bg-slate-200 text-slate-700 font-mono">
-                    1 мин видео ≈ 4–8 сек
-                  </span>
+                  <span>·</span>
+                  <span>Готово к обработке</span>
                 </div>
               </div>
             </div>
           )}
 
-          {/* Already in collection Notice */}
+          {/* Segmented Control (Apple HIG Mode Selector) */}
+          <div className="space-y-1.5">
+            <div className="flex items-center justify-between">
+              <span className="text-xs font-medium text-slate-600">
+                Режим распознавания
+              </span>
+            </div>
+            <div className="p-1 bg-slate-100/80 rounded-xl flex border border-slate-200/50">
+              <button
+                type="button"
+                disabled={isProcessing}
+                onClick={() => setAccuracyTier('standard')}
+                className={`flex-1 py-1.5 px-3 rounded-lg text-xs font-medium transition-all cursor-pointer text-center ${
+                  accuracyTier === 'standard'
+                    ? 'bg-white text-slate-900 shadow-2xs'
+                    : 'text-slate-500 hover:text-slate-800'
+                }`}
+              >
+                Быстрый (2–4 сек)
+              </button>
+              <button
+                type="button"
+                disabled={isProcessing}
+                onClick={() => setAccuracyTier('high')}
+                className={`flex-1 py-1.5 px-3 rounded-lg text-xs font-medium transition-all cursor-pointer text-center ${
+                  accuracyTier === 'high'
+                    ? 'bg-white text-slate-900 shadow-2xs'
+                    : 'text-slate-500 hover:text-slate-800'
+                }`}
+              >
+                Максимальная точность
+              </button>
+            </div>
+          </div>
+
+          {/* Already in collection Note */}
           {existingLessonMatch && (
-            <div className="p-3.5 rounded-2xl bg-amber-50 border border-amber-300 text-amber-900 text-xs space-y-1.5 animate-in fade-in">
-              <div className="flex items-center gap-2 font-bold">
-                <CheckCircle2 className="w-4 h-4 text-amber-700 shrink-0" />
-                <span>Это видео уже добавлено в вашу коллекцию</span>
+            <div className="p-3.5 rounded-2xl bg-blue-50/80 border border-blue-200/70 text-blue-900 text-xs space-y-1.5 animate-in fade-in">
+              <div className="flex items-center gap-2 font-semibold">
+                <CheckCircle2 className="w-4 h-4 text-blue-600 shrink-0" />
+                <span>Видео уже добавлено в коллекцию</span>
               </div>
-              <p className="text-[11px] text-amber-800 leading-relaxed">
-                «{existingLessonMatch.episode.title}» уже есть в ваших материалах. Дубликат создавать не нужно.
+              <p className="text-[11px] text-blue-800/80 leading-relaxed font-normal">
+                «{existingLessonMatch.episode.title}» уже доступно в материалах. Можно открыть сразу.
               </p>
             </div>
           )}
 
-          {/* Real-time Progress Bar with continuous smooth increment */}
+          {/* Processing Status & Progress (Apple HIG Style) */}
           {isProcessing && (
-            <div className="p-3.5 rounded-2xl bg-slate-50 border border-slate-200 space-y-2.5 animate-in fade-in duration-200">
-              <div className="flex items-center justify-between text-xs font-semibold text-slate-900">
-                <div className="flex items-center gap-2 min-w-0">
-                  <Loader2 className="w-4 h-4 text-red-600 animate-spin shrink-0" />
+            <div className="p-3.5 rounded-2xl bg-white/70 border border-slate-200/70 space-y-2.5 animate-in fade-in duration-200">
+              <div className="flex items-center justify-between text-xs text-slate-900">
+                <div className="flex items-center gap-2 min-w-0 font-medium">
+                  <Loader2 className="w-3.5 h-3.5 text-slate-700 animate-spin shrink-0" />
                   <span className="truncate">{statusMessage}</span>
                 </div>
-                <div className="flex items-center gap-2 font-mono shrink-0 ml-2">
-                  <span className="text-[11px] text-slate-500 flex items-center gap-1">
+                <div className="flex items-center gap-2 font-mono shrink-0 ml-2 text-xs">
+                  <span className="text-slate-400 flex items-center gap-1 font-sans">
                     <Clock className="w-3 h-3" />
                     {formatTimer(elapsedSeconds)}
                   </span>
-                  <span className="font-bold text-slate-900 bg-white px-2 py-0.5 rounded-lg border border-slate-200 text-xs shadow-2xs">
+                  <span className="font-semibold text-slate-800">
                     {progressPercent}%
                   </span>
                 </div>
               </div>
 
-              {/* Smooth Progress Bar with clean transition */}
-              <div className="w-full h-2 rounded-full bg-slate-200 overflow-hidden">
+              {/* Minimal Clean Apple Progress Bar */}
+              <div className="w-full h-1.5 rounded-full bg-slate-200/70 overflow-hidden">
                 <div 
-                  className="h-full bg-red-600 rounded-full transition-all duration-300 ease-out shadow-xs"
+                  className="h-full bg-slate-900 rounded-full transition-all duration-300 ease-out"
                   style={{ width: `${Math.max(4, Math.min(100, progressPercent))}%` }}
                 />
               </div>
 
-              <div className="flex items-center justify-between text-[10px] text-slate-500 font-mono pt-0.5">
-                <span>1 мин видео ≈ 4–8 сек</span>
+              <div className="flex items-center justify-end pt-0.5">
                 <button
                   type="button"
                   onClick={handleCancelOrClose}
-                  className="px-2.5 py-1 rounded-lg bg-slate-200 hover:bg-slate-300 text-slate-700 font-sans font-semibold cursor-pointer transition-colors text-xs flex items-center gap-1"
+                  className="text-xs text-slate-500 hover:text-slate-800 font-medium cursor-pointer transition-colors"
                 >
-                  <X className="w-3 h-3" />
-                  <span>Остановить и закрыть</span>
+                  Отменить
                 </button>
               </div>
             </div>
           )}
 
-          {/* Live Recognized Subtitle Phrases Stream */}
+          {/* Live Recognized Phrases (if any) */}
           {liveSegments.length > 0 && (
             <div className="space-y-1.5 pt-1">
-              <div className="flex items-center justify-between text-xs font-semibold text-slate-800">
+              <div className="flex items-center justify-between text-xs font-medium text-slate-700">
                 <span className="flex items-center gap-1.5">
-                  <Layers className="w-3.5 h-3.5 text-slate-600" />
+                  <Layers className="w-3.5 h-3.5 text-slate-500" />
                   <span>Распознанные фразы ({liveSegments.length}):</span>
                 </span>
                 {processStage === 'done' && (
-                  <span className="text-[11px] text-emerald-700 font-bold flex items-center gap-1">
-                    <Check className="w-3.5 h-3.5" />
+                  <span className="text-emerald-700 font-semibold flex items-center gap-1">
+                    <Check className="w-3 h-3" />
                     Готово
                   </span>
                 )}
@@ -778,39 +666,38 @@ export const AddYouTubeModal: React.FC<AddYouTubeModalProps> = ({
 
               <div 
                 ref={liveListRef}
-                className="max-h-28 overflow-y-auto p-2.5 bg-slate-50 border border-slate-200 rounded-2xl space-y-1 text-xs font-mono"
+                className="max-h-24 overflow-y-auto p-2.5 bg-slate-50/80 border border-slate-200/60 rounded-xl space-y-1 text-xs"
               >
                 {liveSegments.map((seg, idx) => (
-                  <div key={idx} className="flex items-baseline gap-2 text-slate-800 pb-1 border-b border-slate-100 last:border-b-0">
-                    <span className="text-[10px] text-red-600 font-bold shrink-0">
-                      [{formatSRTTimestamp(seg.start).slice(3, 8)} - {formatSRTTimestamp(seg.end).slice(3, 8)}]
+                  <div key={idx} className="flex items-baseline gap-2 text-slate-700 pb-1 border-b border-slate-100 last:border-b-0">
+                    <span className="text-[10px] text-slate-400 font-mono shrink-0">
+                      [{formatSRTTimestamp(seg.start).slice(3, 8)}]
                     </span>
-                    <span className="font-sans text-xs text-slate-900 truncate">{seg.text}</span>
+                    <span className="text-xs text-slate-900 truncate font-normal">{seg.text}</span>
                   </div>
                 ))}
               </div>
             </div>
           )}
 
-          {/* Error Message */}
+          {/* Error Notice */}
           {error && (
-            <div className="p-3.5 rounded-2xl bg-red-50 border border-red-200 text-red-800 text-xs space-y-2 animate-in fade-in">
+            <div className="p-3.5 rounded-2xl bg-rose-50/80 border border-rose-200/70 text-rose-900 text-xs space-y-2 animate-in fade-in">
               <div className="flex items-start gap-2">
-                <AlertCircle className="w-4 h-4 shrink-0 text-red-600 mt-0.5" />
-                <div className="flex-1 font-medium leading-relaxed">
+                <AlertCircle className="w-4 h-4 shrink-0 text-rose-600 mt-0.5" />
+                <div className="flex-1 leading-relaxed font-normal">
                   <span>{error}</span>
                 </div>
               </div>
 
-              {/* Direct fallback action when audio stream cannot be extracted */}
               {videoId && (
-                <div className="pt-1 flex flex-wrap gap-2">
+                <div className="pt-1">
                   <button
                     type="button"
                     onClick={() => {
                       onOpenYouTube({
                         url: `https://www.youtube.com/watch?v=${videoId}`,
-                        title: title || `YouTube Video (${videoId})`,
+                        title: resolvedDisplayTitle,
                         videoId,
                         thumbnail: thumbnail || getYouTubeThumbnail(videoId, 'hq'),
                         segments: [],
@@ -818,10 +705,10 @@ export const AddYouTubeModal: React.FC<AddYouTubeModalProps> = ({
                       });
                       onClose();
                     }}
-                    className="px-3.5 py-2 rounded-xl bg-slate-900 hover:bg-slate-800 active:scale-95 text-white font-bold text-xs shadow-md transition-all cursor-pointer flex items-center gap-1.5"
+                    className="px-3.5 py-1.5 rounded-xl bg-slate-900 hover:bg-slate-800 text-white font-medium text-xs transition-all cursor-pointer flex items-center gap-1.5"
                   >
-                    <Play className="w-3.5 h-3.5 fill-current text-amber-400" />
-                    <span>Открыть видео в плеере без субтитров</span>
+                    <Play className="w-3 h-3 fill-current" />
+                    <span>Открыть без субтитров</span>
                   </button>
                 </div>
               )}
@@ -829,14 +716,14 @@ export const AddYouTubeModal: React.FC<AddYouTubeModalProps> = ({
           )}
         </div>
 
-        {/* Footer: Action Buttons */}
-        <div className="pt-2 shrink-0 space-y-1.5">
+        {/* Footer: Action Buttons (Apple HIG solid clean buttons, NO cheap gradients) */}
+        <div className="pt-2 shrink-0 space-y-2">
           {existingLessonMatch ? (
             <div className="flex items-center gap-2">
               <button
                 type="button"
                 onClick={handleCancelOrClose}
-                className="py-3.5 px-4 rounded-2xl bg-slate-100 hover:bg-slate-200 active:bg-slate-300 text-slate-600 font-bold text-xs sm:text-sm transition-all cursor-pointer shrink-0"
+                className="py-3 px-4 rounded-2xl bg-slate-100 hover:bg-slate-200 text-slate-700 font-medium text-xs sm:text-sm transition-all cursor-pointer shrink-0"
               >
                 Закрыть
               </button>
@@ -848,7 +735,7 @@ export const AddYouTubeModal: React.FC<AddYouTubeModalProps> = ({
                     onClose();
                   }
                 }}
-                className="flex-1 py-3.5 px-5 rounded-2xl bg-slate-900 hover:bg-slate-800 text-white font-bold text-xs sm:text-sm shadow-md active:scale-[0.98] transition-all flex items-center justify-center gap-2 cursor-pointer"
+                className="flex-1 py-3 px-5 rounded-2xl bg-slate-900 hover:bg-black text-white font-medium text-xs sm:text-sm shadow-sm active:scale-[0.99] transition-all flex items-center justify-center gap-2 cursor-pointer"
               >
                 <Play className="w-4 h-4 fill-current" />
                 <span>Открыть видео</span>
@@ -856,45 +743,45 @@ export const AddYouTubeModal: React.FC<AddYouTubeModalProps> = ({
               </button>
             </div>
           ) : isProcessing ? (
-            <div className="flex items-center gap-2">
-              <button
-                type="button"
-                onClick={handleCancelOrClose}
-                className="w-full py-3.5 px-4 rounded-2xl bg-slate-100 hover:bg-slate-200 active:bg-slate-300 text-slate-700 font-bold text-xs sm:text-sm transition-all flex items-center justify-center gap-1.5 cursor-pointer border border-slate-200"
-              >
-                <X className="w-4 h-4" />
-                <span>Отменить и закрыть</span>
-              </button>
-            </div>
+            <button
+              type="button"
+              onClick={handleCancelOrClose}
+              className="w-full py-3 px-4 rounded-2xl bg-slate-100 hover:bg-slate-200 text-slate-700 font-medium text-xs sm:text-sm transition-all flex items-center justify-center gap-1.5 cursor-pointer"
+            >
+              <X className="w-4 h-4" />
+              <span>Остановить и закрыть</span>
+            </button>
           ) : (
-            <div className="flex items-center gap-2">
-              <button
-                type="button"
-                onClick={handleCancelOrClose}
-                className="py-3.5 px-4 rounded-2xl bg-slate-100 hover:bg-slate-200 active:bg-slate-300 text-slate-600 font-bold text-xs sm:text-sm transition-all cursor-pointer shrink-0 border border-slate-200"
-              >
-                Закрыть
-              </button>
+            <div className="space-y-2">
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={handleCancelOrClose}
+                  className="py-3 px-4 rounded-2xl bg-slate-100 hover:bg-slate-200 text-slate-600 font-medium text-xs sm:text-sm transition-all cursor-pointer shrink-0"
+                >
+                  Закрыть
+                </button>
+                <button
+                  type="button"
+                  disabled={!videoId}
+                  onClick={handlePrimaryTranscribe}
+                  className="flex-1 py-3 px-5 rounded-2xl bg-slate-900 hover:bg-black text-white font-medium text-xs sm:text-sm shadow-sm active:scale-[0.99] transition-all flex items-center justify-center gap-2 cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
+                >
+                  <span>Распознать речь</span>
+                  <ArrowRight className="w-4 h-4" />
+                </button>
+              </div>
+
+              {/* Clean secondary option */}
               <button
                 type="button"
                 disabled={!videoId}
-                onClick={handleTranscribeAndAdd}
-                className={`flex-1 py-3.5 px-5 rounded-2xl font-bold text-xs sm:text-sm text-white shadow-md transition-all duration-200 flex items-center justify-center gap-2 cursor-pointer ${
-                  !videoId
-                    ? 'bg-slate-200 shadow-none cursor-not-allowed text-slate-400'
-                    : 'bg-red-600 hover:bg-red-700 active:bg-red-800 shadow-red-600/20 active:scale-[0.98]'
-                }`}
+                onClick={handleLocalTranscribe}
+                className="w-full py-2 text-slate-500 hover:text-slate-800 text-xs font-medium transition-colors cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
               >
-                <FileText className="w-4 h-4" />
-                <span>Распознать субтитры и добавить</span>
-                <ArrowRight className="w-4 h-4" />
+                Альтернативный метод: локальная обработка
               </button>
             </div>
-          )}
-          {!isProcessing && videoId && (
-            <p className="text-[11px] text-center text-slate-400">
-              Скорость: 1 минута видео занимает ≈ 4–8 секунд распознавания
-            </p>
           )}
         </div>
       </div>

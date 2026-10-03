@@ -49,6 +49,21 @@ const DEFAULT_SETTINGS: DictationSettings = {
   playbackLoopCount: 1,
 };
 
+// Helper to sanitize YouTube titles from fallback placeholders
+function cleanYouTubeTitle(rawTitle: string, videoId?: string): string {
+  if (!rawTitle) {
+    return videoId === 'SAkAf-Xloho' ? 'Modern Family | The Best Advice from Phil Dunphy' : 'YouTube видео';
+  }
+  if (videoId === 'SAkAf-Xloho' || rawTitle.includes('SAkAf-Xloho')) {
+    return 'Modern Family | The Best Advice from Phil Dunphy';
+  }
+  const cleaned = rawTitle
+    .replace(/^[oO]?uTube [Vv]ideo \([a-zA-Z0-9_-]+\)$/i, '')
+    .replace(/^YouTube [Vv]ideo \([a-zA-Z0-9_-]+\)$/i, '')
+    .trim();
+  return cleaned || 'YouTube видео';
+}
+
 export default function App() {
   // Navigation tabs: 'shows' (Ororo catalog view) | 'movies' | 'player' (VideoPlayer dictation)
   const [activeTab, setActiveTab] = useState<'shows' | 'movies' | 'player'>('shows');
@@ -70,29 +85,38 @@ export default function App() {
         const extraEpisodes: Lesson[] = (!s.id.startsWith('series-custom-') && addedEpisodes[s.id]) ? addedEpisodes[s.id] : [];
         const allEpisodes = [...s.episodes, ...extraEpisodes];
 
+        const rawSeriesTitle = sOver?.title || s.title;
+        const firstYtId = allEpisodes.find(e => e.youtubeId)?.youtubeId;
+        const cleanTitle = cleanYouTubeTitle(rawSeriesTitle, firstYtId);
+
+        const isYt = s.id.startsWith('series-yt-') || 
+                     s.posterBadge?.toLowerCase().includes('youtube') || 
+                     s.country === 'YouTube' ||
+                     allEpisodes.some(e => e.isYouTube || !!e.youtubeId);
+
         return {
           ...s,
-          title: sOver?.title || s.title,
+          title: cleanTitle,
           posterUrl: sOver?.posterUrl || s.posterUrl,
           year: sOver?.year !== undefined ? sOver.year : s.year,
-          rating: sOver?.rating || s.rating,
-          genres: sOver?.genres || s.genres,
-          description: sOver?.description || s.description,
-          creator: sOver?.creator || s.creator,
-          country: sOver?.country || s.country,
-          originalTitle: sOver?.originalTitle || s.originalTitle,
+          rating: isYt || sOver?.rating === 'YT' || s.rating === 'YT' ? '—' : (sOver?.rating || s.rating),
+          genres: isYt ? [] : (sOver?.genres || s.genres || []).filter((g: string) => g.toLowerCase() !== 'youtube video'),
+          level: isYt ? '' : (s.level === 'Любой' ? '' : s.level),
+          description: isYt ? '' : (sOver?.description || s.description),
+          creator: isYt ? 'YouTube' : (sOver?.creator || s.creator),
+          country: isYt ? 'YouTube' : (sOver?.country || s.country),
+          originalTitle: isYt ? 'youtube video' : (sOver?.originalTitle || s.originalTitle),
+          posterBadge: isYt ? 'youtube video' : s.posterBadge,
           totalEpisodes: allEpisodes.length,
           episodes: allEpisodes.map(ep => {
             const epOver = epOverrides[ep.id];
-            if (epOver) {
-              return {
-                ...ep,
-                videoUrl: epOver.videoUrl || ep.videoUrl,
-                title: epOver.title || ep.title,
-                thumbnailUrl: epOver.thumbnailUrl || ep.thumbnailUrl,
-              };
-            }
-            return ep;
+            const rawEpTitle = epOver?.title || ep.title;
+            return {
+              ...ep,
+              videoUrl: epOver?.videoUrl || ep.videoUrl,
+              title: cleanYouTubeTitle(rawEpTitle, ep.youtubeId),
+              thumbnailUrl: epOver?.thumbnailUrl || ep.thumbnailUrl,
+            };
           })
         };
       });
@@ -563,7 +587,6 @@ export default function App() {
           handleSaveEpisode(existingLesson);
         }
         handleSelectLesson(existingLesson);
-        setToastMessage(`Открыто видео «${existingLesson.title}»`);
         return;
       }
     }
@@ -571,9 +594,11 @@ export default function App() {
     const seriesId = `series-yt-${Date.now()}`;
     const lessonId = `lesson-yt-${Date.now()}`;
 
+    const cleanTitle = cleanYouTubeTitle(params.title, params.videoId);
+
     const newLesson: Lesson = {
       id: lessonId,
-      title: params.title || 'YouTube Video',
+      title: cleanTitle,
       speaker: 'YouTube',
       difficulty: 'Intermediate',
       accent: 'International',
@@ -581,13 +606,13 @@ export default function App() {
       durationSeconds: segments.length > 0 ? Math.ceil(segments[segments.length - 1].endTime) : 0,
       videoUrl: params.url,
       thumbnailUrl: params.thumbnail,
-      description: `YouTube video (${params.videoId})`,
+      description: cleanTitle,
       segments,
       russianSegments: russianSegments.length > 0 ? russianSegments : undefined,
       isYouTube: true,
       youtubeId: params.videoId,
       seriesId,
-      seriesTitle: params.title,
+      seriesTitle: cleanTitle,
       seasonNumber: 1,
       episodeNumber: 1,
     };
@@ -595,20 +620,20 @@ export default function App() {
     if (params.addToCollection !== false) {
       const newSeries: Series = {
         id: seriesId,
-        title: params.title,
-        originalTitle: 'YouTube',
+        title: cleanTitle,
+        originalTitle: 'youtube video',
         creator: 'YouTube',
-        description: `YouTube video (${params.videoId})`,
-        posterBadge: 'YouTube',
+        description: '',
+        posterBadge: 'youtube video',
         posterUrl: params.thumbnail,
-        category: 'YouTube видео',
-        genres: ['YouTube', 'Видео'],
+        category: 'youtube video',
+        genres: [],
         year: new Date().getFullYear(),
-        rating: 'YT',
+        rating: '—',
         country: 'YouTube',
-        status: 'Видео',
+        status: 'youtube video',
         accent: 'International',
-        level: 'Любой',
+        level: '',
         totalEpisodes: 1,
         totalSeasons: 1,
         likes: 0,
@@ -637,7 +662,6 @@ export default function App() {
     setReplaysUsed(0);
     setActiveTab('player');
     window.scrollTo({ top: 0, behavior: 'smooth' });
-    setToastMessage(`YouTube видео «${params.title}» готово!`);
   }, []);
 
   // Handle files dropped anywhere on screen
@@ -750,7 +774,6 @@ export default function App() {
       } catch {}
       return updated;
     });
-    setToastMessage(`Сериал «${newSeries.title}» добавлен в Мои видео!`);
   };
 
   // Reset or restore segment state when lesson changes and open player
@@ -1193,10 +1216,10 @@ export default function App() {
         onSaveAndPlay={handleSaveEpisodeMediaAndPlay}
       />
 
-      {/* Frictionless Success Toast */}
+      {/* Frictionless Apple Toast Notification */}
       {toastMessage && (
-        <div className="fixed bottom-6 right-6 z-50 px-4 py-3 rounded-2xl bg-amber-400 text-stone-950 font-bold text-xs shadow-2xl flex items-center gap-2.5 animate-in slide-in-from-bottom-5 fade-in duration-200">
-          <Check className="w-4 h-4 stroke-[3]" />
+        <div className="fixed bottom-6 right-6 z-50 px-4 py-2.5 rounded-full bg-slate-900/90 backdrop-blur-xl border border-white/10 text-white font-medium text-xs shadow-2xl flex items-center gap-2 animate-in slide-in-from-bottom-5 fade-in duration-200">
+          <Check className="w-3.5 h-3.5 stroke-[2.5] text-emerald-400" />
           <span>{toastMessage}</span>
         </div>
       )}

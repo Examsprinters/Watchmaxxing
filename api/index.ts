@@ -1,8 +1,201 @@
 import express from 'express';
+import dotenv from 'dotenv';
 import { YoutubeTranscript } from 'youtube-transcript';
 
+dotenv.config();
+
 const app = express();
-app.use(express.json());
+app.use('/api/deepgram/transcribe', express.raw({ type: ['audio/*', 'application/octet-stream'], limit: '100mb' }));
+app.use(express.json({ limit: '10mb' }));
+
+interface WordTimingData {
+  word: string;
+  punctuatedWord?: string;
+  start: number;
+  end: number;
+  confidence?: number;
+  speaker?: number;
+}
+
+interface DeepgramSegmentData {
+  id: string;
+  index: number;
+  startTime: number;
+  endTime: number;
+  text: string;
+  cleanText: string;
+  words: string[];
+  wordTimings?: WordTimingData[];
+  speaker?: number;
+}
+
+// Cut long sentence in half near the center, respecting natural clause punctuation, never leaving orphans
+function splitSentenceInHalf(words: any[], maxWords = 11, maxDuration = 5.5): any[][] {
+  if (!words || words.length === 0) return [];
+  const duration = words[words.length - 1].end - words[0].start;
+  if (words.length <= maxWords && duration <= maxDuration) {
+    return [words];
+  }
+
+  // Cut roughly in half (between 35% and 65% of words)
+  const mid = Math.floor(words.length / 2);
+  const minSplit = Math.max(3, Math.floor(words.length * 0.35));
+  const maxSplit = Math.min(words.length - 3, Math.ceil(words.length * 0.65));
+
+  let bestSplit = mid;
+  let bestScore = -Infinity;
+
+  for (let k = minSplit; k <= maxSplit; k++) {
+    const prevW = words[k - 1];
+    const currW = words[k];
+    const prevPunct = prevW.punctuated_word || prevW.word || '';
+    const currWord = (currW.word || '').toLowerCase();
+    const pause = Math.max(0, currW.start - prevW.end);
+
+    let score = 0;
+    // Comma, colon, semicolon, dash
+    if (/[,;—:]$/.test(prevPunct)) score += 50;
+    // Conjunctions at start of next half
+    if (['and', 'but', 'because', 'so', 'that', 'which', 'when', 'if', 'or', 'while', 'though', 'even', 'to'].includes(currWord)) score += 30;
+    // Natural speech pause
+    if (pause > 0.15) score += Math.min(30, pause * 60);
+
+    // Distance from exact center (penalty for lopsided split)
+    const distFromCenter = Math.abs(k - mid);
+    score -= distFromCenter * 5;
+
+    if (score > bestScore) {
+      bestScore = score;
+      bestSplit = k;
+    }
+  }
+
+  const left = words.slice(0, bestSplit);
+  const right = words.slice(bestSplit);
+
+  return [...splitSentenceInHalf(left, maxWords, maxDuration), ...splitSentenceInHalf(right, maxWords, maxDuration)];
+}
+
+// Convert Deepgram output into sentences:
+// 1. Sentences are kept whole, or cut in half if long.
+// 2. Short sentences (<= 4 words) can be merged together (up to 2 sentences per cue).
+// 3. Absolute protection against single-word or orphan lines.
+function formatDeepgramToSegments(data: any): DeepgramSegmentData[] {
+  const alt = data?.results?.channels?.[0]?.alternatives?.[0];
+  let allWords: any[] = Array.isArray(alt?.words) ? alt.words : [];
+
+  // Fallback: extract words from utterances if alt.words is empty
+  if (allWords.length === 0 && Array.isArray(data?.results?.utterances)) {
+    for (const u of data.results.utterances) {
+      if (Array.isArray(u.words)) allWords.push(...u.words);
+    }
+  }
+
+  if (allWords.length === 0) {
+    // If no word timings, fallback to transcripts
+    const rawUtterances = data?.results?.utterances;
+    if (Array.isArray(rawUtterances) && rawUtterances.length > 0) {
+      return rawUtterances.map((u: any, idx: number) => {
+        const text = (u.transcript || '').trim();
+        const start = Math.round((u.start || 0) * 100) / 100;
+        const end = Math.round(Math.max(u.end || 0, start + 0.6) * 100) / 100;
+        return {
+          id: `seg-${idx + 1}`,
+          index: idx,
+          startTime: start,
+          endTime: end,
+          text,
+          cleanText: text.replace(/[^\w\s']/gi, '').toLowerCase(),
+          words: text.split(/\s+/).filter(Boolean),
+        };
+      });
+    }
+    return [];
+  }
+
+  // Phase 1: Group all words into complete grammatical sentences
+  const rawSentences: any[][] = [];
+  let currSent: any[] = [];
+
+  for (const w of allWords) {
+    currSent.push(w);
+    const pw = w.punctuated_word || w.word || '';
+    const isTerminal = /[.?!]$/.test(pw);
+    if (isTerminal) {
+      rawSentences.push(currSent);
+      currSent = [];
+    }
+  }
+  if (currSent.length > 0) {
+    rawSentences.push(currSent);
+  }
+
+  // Phase 2: Merge short sentences ("а если предложения короткие то можно два вставить")
+  const mergedSentences: any[][] = [];
+  let i = 0;
+  while (i < rawSentences.length) {
+    let s = rawSentences[i];
+    while (i + 1 < rawSentences.length) {
+      const next = rawSentences[i + 1];
+      const combinedLen = s.length + next.length;
+      const combinedDuration = next[next.length - 1].end - s[0].start;
+      const sameSpeaker = s[0]?.speaker === undefined || next[0]?.speaker === undefined || s[0]?.speaker === next[0]?.speaker;
+
+      // Merge if either sentence is short (<= 4 words) and combined fits within 11 words and 5.5s
+      if (sameSpeaker && (s.length <= 4 || next.length <= 4) && combinedLen <= 11 && combinedDuration <= 5.5) {
+        s = [...s, ...next];
+        i++;
+      } else {
+        break;
+      }
+    }
+    mergedSentences.push(s);
+    i++;
+  }
+
+  // Phase 3: Split long sentences in half ("предложение или в одном блоке ввода или режется напополам")
+  const finalCues: any[][] = [];
+  for (const s of mergedSentences) {
+    const splitCues = splitSentenceInHalf(s, 11, 5.5);
+    finalCues.push(...splitCues);
+  }
+
+  // Phase 4: Anti-orphan safety net (never leave 1 or 2 words on a new line!)
+  const cleanedCues: any[][] = [];
+  for (let c = 0; c < finalCues.length; c++) {
+    const cue = finalCues[c];
+    if (cue.length <= 2 && cleanedCues.length > 0) {
+      cleanedCues[cleanedCues.length - 1] = [...cleanedCues[cleanedCues.length - 1], ...cue];
+    } else {
+      cleanedCues.push(cue);
+    }
+  }
+
+  // Phase 5: Map into DeepgramSegmentData
+  return cleanedCues.map((cue, idx) => {
+    const text = cue.map(w => w.punctuated_word || w.word).join(' ').trim();
+    const start = Math.round(cue[0].start * 100) / 100;
+    const end = Math.round(Math.max(cue[cue.length - 1].end, start + 0.6) * 100) / 100;
+    return {
+      id: `seg-${idx + 1}`,
+      index: idx,
+      startTime: start,
+      endTime: end,
+      text,
+      cleanText: text.replace(/[^\w\s']/gi, '').toLowerCase(),
+      words: text.split(/\s+/).filter(Boolean),
+      wordTimings: cue.map((w: any) => ({
+        word: (w.word || '').trim(),
+        punctuatedWord: (w.punctuated_word || w.word || '').trim(),
+        start: Math.round(w.start * 100) / 100,
+        end: Math.round(w.end * 100) / 100,
+        confidence: typeof w.confidence === 'number' ? Math.round(w.confidence * 100) / 100 : undefined,
+        speaker: w.speaker,
+      })),
+      speaker: cue[0]?.speaker,
+    };
+  });
+}
 
 // Helper to extract 11-char YouTube ID from any input string
 function parseYouTubeId(input: string): string | null {
@@ -199,7 +392,7 @@ app.all('/api/youtube/meta', async (req, res) => {
           const snippet = data.items[0].snippet;
           return res.json({
             videoId,
-            title: snippet.title || `YouTube Video (${videoId})`,
+            title: snippet.title || 'YouTube видео',
             author: snippet.channelTitle || 'YouTube',
             thumbnail: snippet.thumbnails?.maxres?.url || snippet.thumbnails?.high?.url || snippet.thumbnails?.medium?.url || `https://img.youtube.com/vi/${videoId}/hqdefault.jpg`,
           });
@@ -216,7 +409,7 @@ app.all('/api/youtube/meta', async (req, res) => {
       const data = (await oembedRes.json()) as any;
       return res.json({
         videoId,
-        title: data.title || `YouTube Video (${videoId})`,
+        title: data.title || 'YouTube видео',
         author: data.author_name || 'YouTube',
         thumbnail: data.thumbnail_url || `https://img.youtube.com/vi/${videoId}/hqdefault.jpg`,
       });
@@ -225,7 +418,7 @@ app.all('/api/youtube/meta', async (req, res) => {
 
   return res.json({
     videoId,
-    title: `YouTube Video (${videoId})`,
+    title: 'YouTube видео',
     author: 'YouTube',
     thumbnail: `https://img.youtube.com/vi/${videoId}/hqdefault.jpg`,
   });
@@ -361,6 +554,89 @@ app.all(['/api/youtube/transcribe', '/api/youtube/transcript'], async (req, res)
     success: false,
     error: 'У этого YouTube видео не найдены субтитры.',
   });
+});
+
+// 4. Deepgram AI Speech-to-Text Endpoint (Nova-3 model, ultra-fast transcription)
+app.post('/api/deepgram/transcribe', async (req, res) => {
+  const apiKey = process.env.DEEPGRAM_API_KEY;
+  if (!apiKey) {
+    return res.status(500).json({
+      error: 'DEEPGRAM_API_KEY не настроен в переменных окружения на Vercel (Project Settings -> Environment Variables).'
+    });
+  }
+
+  try {
+    let audioBuffer: Buffer | null = null;
+    const contentType = (req.headers['content-type'] as string) || 'audio/wav';
+
+    if (Buffer.isBuffer(req.body) && req.body.length > 500) {
+      audioBuffer = req.body;
+    }
+
+    // Direct audio URL via JSON payload
+    if (!audioBuffer && req.body && typeof req.body === 'object' && req.body.audioUrl) {
+      const deepgramUrl = 'https://api.deepgram.com/v1/listen?model=nova-3&smart_format=true&punctuate=true&paragraphs=true&utterances=true&diarize=true';
+      const dgRes = await fetch(deepgramUrl, {
+        method: 'POST',
+        headers: {
+          'Authorization': `Token ${apiKey}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({ url: req.body.audioUrl }),
+        signal: AbortSignal.timeout(60000),
+      });
+
+      if (!dgRes.ok) {
+        const errText = await dgRes.text();
+        return res.status(dgRes.status).json({ error: `Deepgram API error: ${errText}` });
+      }
+
+      const dgData = await dgRes.json();
+      const segments = formatDeepgramToSegments(dgData);
+      return res.json({
+        success: true,
+        source: 'deepgram',
+        model: 'nova-3',
+        count: segments.length,
+        segments,
+      });
+    }
+
+    if (!audioBuffer || audioBuffer.length < 500) {
+      return res.status(400).json({ error: 'Аудиопоток не предоставлен для распознавания в Deepgram' });
+    }
+
+    // Call Deepgram Nova-3 API with binary audio buffer (utterances + paragraphs + word timings)
+    const deepgramUrl = 'https://api.deepgram.com/v1/listen?model=nova-3&smart_format=true&punctuate=true&paragraphs=true&utterances=true&diarize=true';
+    const dgRes = await fetch(deepgramUrl, {
+      method: 'POST',
+      headers: {
+        'Authorization': `Token ${apiKey}`,
+        'Content-Type': contentType.startsWith('audio/') ? contentType : 'audio/wav',
+      },
+      body: new Uint8Array(audioBuffer),
+      signal: AbortSignal.timeout(60000),
+    });
+
+    if (!dgRes.ok) {
+      const errText = await dgRes.text();
+      return res.status(dgRes.status).json({ error: `Deepgram API error: ${errText}` });
+    }
+
+    const dgData = await dgRes.json();
+    const segments = formatDeepgramToSegments(dgData);
+
+    return res.json({
+      success: true,
+      source: 'deepgram',
+      model: 'nova-3',
+      count: segments.length,
+      segments,
+    });
+  } catch (err: any) {
+    console.error('Deepgram transcription error:', err);
+    return res.status(500).json({ error: err?.message || 'Ошибка распознавания Deepgram' });
+  }
 });
 
 export default app;

@@ -3,19 +3,21 @@ import {
   X, 
   Upload, 
   FileText, 
-  Sparkles, 
   Check, 
   AlertCircle,
   Clock,
   HelpCircle,
   Layers,
   ArrowRight,
-  Cpu,
   FileVideo,
   Loader2,
   ShieldCheck,
   Zap,
-  Globe
+  Globe,
+  Languages,
+  Volume2,
+  CheckCircle2,
+  Play
 } from 'lucide-react';
 import { ASRModel, TranscriptSegment, TranscribeProgress } from 'browser-whisper';
 import { DictationSegment } from '../types/dictation';
@@ -286,39 +288,39 @@ export const QuickSubtitleModal: React.FC<QuickSubtitleModalProps> = ({
       onClick={isWhisperRunning ? undefined : onClose}
     >
       <div 
-        className="relative w-full max-w-xl bg-white rounded-3xl shadow-2xl border border-slate-100 text-slate-800 p-6 sm:p-7 select-none overflow-hidden max-h-[92vh] flex flex-col animate-in zoom-in-95 duration-200"
+        className="relative w-full max-w-xl bg-white/95 backdrop-blur-2xl rounded-[32px] shadow-[0_24px_70px_rgba(0,0,0,0.18),0_1px_0_rgba(255,255,255,0.95)_inset] border border-black/[0.08] text-slate-800 p-6 sm:p-7 select-none overflow-hidden max-h-[92vh] flex flex-col animate-in zoom-in-95 duration-200"
         onClick={(e) => e.stopPropagation()}
       >
         {/* Header */}
-        <div className="flex items-center justify-between pb-4 border-b border-slate-100 shrink-0">
+        <div className="flex items-center justify-between pb-4 border-b border-black/[0.06] shrink-0">
           <div className="flex items-center gap-3">
-            <div className="w-10 h-10 rounded-2xl bg-gradient-to-tr from-sky-500 to-indigo-600 flex items-center justify-center text-white shadow-md shadow-sky-500/25">
-              <Sparkles className="w-5 h-5" />
+            <div className="w-10 h-10 rounded-2xl bg-indigo-50 border border-indigo-100 flex items-center justify-center text-indigo-600 shadow-2xs">
+              <Languages className="w-5 h-5 stroke-[2]" />
             </div>
             <div>
-              <h2 className="text-lg font-bold text-slate-900">Субтитры для видео</h2>
-              <p className="text-xs text-slate-500">Добавьте или распознайте речь прямо в браузере</p>
+              <h2 className="text-lg font-semibold text-slate-900 tracking-tight">Субтитры для видео</h2>
+              <p className="text-xs text-slate-500 font-normal">Добавьте или распознайте речь прямо в браузере</p>
             </div>
           </div>
           <button
             onClick={onClose}
             disabled={isWhisperRunning}
-            className="w-8 h-8 rounded-full bg-slate-100 hover:bg-slate-200 text-slate-500 hover:text-slate-800 transition-colors flex items-center justify-center cursor-pointer disabled:opacity-40"
+            className="w-8 h-8 rounded-full bg-black/[0.04] hover:bg-black/[0.08] text-slate-500 hover:text-slate-800 transition-colors flex items-center justify-center cursor-pointer disabled:opacity-40 active:scale-95"
           >
             <X className="w-4 h-4" />
           </button>
         </div>
 
         {/* Tab switcher */}
-        <div className="flex p-1 bg-slate-100 rounded-2xl my-3.5 shrink-0 text-xs font-semibold text-slate-600">
+        <div className="flex p-1 bg-black/[0.04] rounded-xl my-3.5 shrink-0 text-xs font-medium text-slate-600 border border-black/[0.04]">
           <button
             onClick={() => setActiveTab('whisper')}
-            className={`flex-1 py-2 rounded-xl transition-all flex items-center justify-center gap-1.5 cursor-pointer ${
-              activeTab === 'whisper' ? 'bg-white text-sky-950 shadow-sm font-bold' : 'hover:text-slate-900'
+            className={`flex-1 py-1.5 rounded-lg transition-all flex items-center justify-center gap-1.5 cursor-pointer ${
+              activeTab === 'whisper' ? 'bg-white text-slate-900 shadow-2xs font-semibold' : 'hover:text-slate-900'
             }`}
           >
-            <Sparkles className="w-3.5 h-3.5 text-sky-600" />
-            <span>Whisper AI</span>
+            <Volume2 className="w-3.5 h-3.5 text-indigo-600" />
+            <span>Whisper</span>
           </button>
           <button
             onClick={() => setActiveTab('paste')}
@@ -509,9 +511,9 @@ export const QuickSubtitleModal: React.FC<QuickSubtitleModalProps> = ({
                 <button
                   type="button"
                   onClick={handleApplyWhisperResult}
-                  className="w-full py-3 rounded-2xl bg-gradient-to-r from-sky-500 to-indigo-600 hover:from-sky-600 hover:to-indigo-700 text-white font-bold text-sm shadow-lg shadow-sky-500/25 active:scale-[0.99] transition-all flex items-center justify-center gap-2 cursor-pointer"
+                  className="w-full py-2.5 rounded-xl bg-slate-900 hover:bg-black text-white font-medium text-xs sm:text-sm shadow-2xs active:scale-[0.98] transition-all flex items-center justify-center gap-2 cursor-pointer"
                 >
-                  <Sparkles className="w-4 h-4" />
+                  <CheckCircle2 className="w-4 h-4" />
                   <span>Применить субтитры ({whisperResultSegments.length} фраз)</span>
                   <ArrowRight className="w-4 h-4" />
                 </button>
@@ -520,7 +522,7 @@ export const QuickSubtitleModal: React.FC<QuickSubtitleModalProps> = ({
                   type="button"
                   disabled={!whisperFile || isWhisperRunning}
                   onClick={handleRunWhisper}
-                  className="w-full py-3 rounded-2xl bg-gradient-to-r from-sky-500 to-indigo-600 hover:from-sky-600 hover:to-indigo-700 disabled:opacity-50 disabled:pointer-events-none text-white font-bold text-sm shadow-lg shadow-sky-500/25 active:scale-[0.99] transition-all flex items-center justify-center gap-2 cursor-pointer"
+                  className="w-full py-2.5 rounded-xl bg-slate-900 hover:bg-black disabled:opacity-50 disabled:pointer-events-none text-white font-medium text-xs sm:text-sm shadow-2xs active:scale-[0.98] transition-all flex items-center justify-center gap-2 cursor-pointer"
                 >
                   {isWhisperRunning ? (
                     <>
@@ -529,7 +531,7 @@ export const QuickSubtitleModal: React.FC<QuickSubtitleModalProps> = ({
                     </>
                   ) : (
                     <>
-                      <Sparkles className="w-4 h-4" />
+                      <Play className="w-3.5 h-3.5 fill-current" />
                       <span>Распознать речь через Whisper</span>
                     </>
                   )}
@@ -597,9 +599,9 @@ Today we are practicing listening comprehension.`);
               <button
                 type="button"
                 onClick={handleParseText}
-                className="w-full py-3 rounded-2xl bg-amber-500 hover:bg-amber-600 active:scale-[0.99] text-white font-bold text-sm shadow-lg shadow-amber-500/25 transition-all flex items-center justify-center gap-2 cursor-pointer"
+                className="w-full py-2.5 rounded-xl bg-slate-900 hover:bg-black active:scale-[0.98] text-white font-medium text-xs sm:text-sm shadow-2xs transition-all flex items-center justify-center gap-2 cursor-pointer"
               >
-                <Sparkles className="w-4 h-4" />
+                <CheckCircle2 className="w-4 h-4" />
                 <span>Применить субтитры и начать тренировку</span>
               </button>
             </div>
@@ -689,9 +691,9 @@ Today we are practicing listening comprehension.`);
                 type="button"
                 onClick={handleApplyUploaded}
                 disabled={parsedEnSegments.length === 0}
-                className="w-full py-3 rounded-2xl bg-amber-500 hover:bg-amber-600 disabled:opacity-50 disabled:pointer-events-none active:scale-[0.99] text-white font-bold text-sm shadow-lg shadow-amber-500/25 transition-all flex items-center justify-center gap-2 cursor-pointer"
+                className="w-full py-2.5 rounded-xl bg-slate-900 hover:bg-black disabled:opacity-50 disabled:pointer-events-none active:scale-[0.98] text-white font-medium text-xs sm:text-sm shadow-2xs transition-all flex items-center justify-center gap-2 cursor-pointer"
               >
-                <Sparkles className="w-4 h-4" />
+                <CheckCircle2 className="w-4 h-4" />
                 <span>Прикрепить и начать ({parsedEnSegments.length} фраз)</span>
               </button>
             </div>

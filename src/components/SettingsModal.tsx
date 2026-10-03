@@ -1,5 +1,5 @@
 import React from 'react';
-import { X, Settings as SettingsIcon } from 'lucide-react';
+import { X, Sliders } from 'lucide-react';
 import { DictationSettings } from '../types/dictation';
 
 interface SettingsModalProps {
@@ -22,42 +22,58 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-stone-900/60 backdrop-blur-xs">
-      <div className="bg-white rounded-xl shadow-2xl border border-stone-200 w-full max-w-md overflow-hidden">
-        <div className="px-6 py-4 border-b border-stone-100 flex items-center justify-between">
-          <div className="flex items-center gap-2">
-            <SettingsIcon className="w-5 h-5 text-stone-700" />
-            <h2 className="text-base font-semibold text-stone-900 font-serif">Practice Settings</h2>
+    <div 
+      className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/30 backdrop-blur-md animate-in fade-in duration-200"
+      onClick={onClose}
+    >
+      <div 
+        className="bg-white/95 backdrop-blur-2xl rounded-[32px] shadow-[0_24px_70px_rgba(0,0,0,0.16),0_1px_0_rgba(255,255,255,0.95)_inset] border border-black/[0.08] w-full max-w-lg overflow-hidden select-none animate-in zoom-in-95 duration-200"
+        onClick={(e) => e.stopPropagation()}
+      >
+        {/* Header */}
+        <div className="px-6 py-4.5 border-b border-black/[0.06] flex items-center justify-between">
+          <div className="flex items-center gap-2.5">
+            <div className="w-8 h-8 rounded-xl bg-black/[0.04] border border-black/[0.05] text-slate-800 flex items-center justify-center">
+              <Sliders className="w-4 h-4 text-slate-700" />
+            </div>
+            <div>
+              <h2 className="text-base font-semibold text-slate-900 tracking-tight">Настройки тренировки</h2>
+              <p className="text-[11px] text-slate-400 font-normal">Параметры проверки и воспроизведения</p>
+            </div>
           </div>
           <button 
             onClick={onClose}
-            className="p-1.5 text-stone-400 hover:text-stone-700 hover:bg-stone-100 rounded-md transition-colors"
+            className="w-8 h-8 rounded-full bg-black/[0.04] hover:bg-black/[0.08] text-slate-500 hover:text-slate-800 flex items-center justify-center transition-all cursor-pointer active:scale-95"
+            title="Закрыть"
           >
             <X className="w-4 h-4" />
           </button>
         </div>
 
-        <div className="p-6 space-y-4">
+        {/* Content */}
+        <div className="p-6 space-y-4.5 max-h-[75vh] overflow-y-auto">
           {/* Difficulty Level */}
-          <div className="flex items-center justify-between gap-4 pb-3 border-b border-stone-100">
-            <div>
-              <div className="text-sm font-medium text-stone-800">Уровень сложности</div>
-              <p className="text-xs text-stone-500">
-                {settings.difficultyMode === 'easy'
-                  ? 'Простой: квадраты слов с первой буквой и пунктуацией'
-                  : settings.difficultyMode === 'medium'
-                  ? 'Средний: без первой буквы, вся пунктуация сохранена'
-                  : 'Обычный: свободный ввод текста без подсказок'}
-              </p>
+          <div className="pb-4 border-b border-black/[0.06]">
+            <div className="flex items-center justify-between mb-2">
+              <div className="text-sm font-semibold text-slate-900">Уровень сложности</div>
             </div>
-            <div className="flex bg-stone-100 p-0.5 rounded-lg border border-stone-200 text-xs font-medium gap-0.5">
+            <p className="text-xs text-slate-500 mb-3 font-normal leading-relaxed">
+              {settings.difficultyMode === 'easy'
+                ? 'Простой: квадраты слов с первой буквой и пунктуацией'
+                : settings.difficultyMode === 'medium'
+                ? 'Средний: без первой буквы, вся пунктуация сохранена'
+                : 'Обычный: свободный ввод текста без подсказок'}
+            </p>
+            
+            {/* Apple Segmented Control */}
+            <div className="flex bg-black/[0.04] p-1 rounded-xl border border-black/[0.04] text-xs font-medium gap-1">
               <button
                 type="button"
                 onClick={() => update('difficultyMode', 'easy')}
-                className={`px-2.5 py-1 rounded-md transition-all ${
+                className={`flex-1 py-1.5 rounded-lg transition-all cursor-pointer ${
                   settings.difficultyMode === 'easy'
-                    ? 'bg-amber-500 text-stone-950 font-bold shadow-xs'
-                    : 'text-stone-600 hover:text-stone-900'
+                    ? 'bg-white text-slate-900 font-semibold shadow-2xs'
+                    : 'text-slate-600 hover:text-slate-900'
                 }`}
               >
                 Простой
@@ -65,10 +81,10 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
               <button
                 type="button"
                 onClick={() => update('difficultyMode', 'medium')}
-                className={`px-2.5 py-1 rounded-md transition-all ${
+                className={`flex-1 py-1.5 rounded-lg transition-all cursor-pointer ${
                   settings.difficultyMode === 'medium'
-                    ? 'bg-sky-500 text-white font-bold shadow-xs'
-                    : 'text-stone-600 hover:text-stone-900'
+                    ? 'bg-white text-slate-900 font-semibold shadow-2xs'
+                    : 'text-slate-600 hover:text-slate-900'
                 }`}
               >
                 Средний
@@ -76,10 +92,10 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
               <button
                 type="button"
                 onClick={() => update('difficultyMode', 'normal')}
-                className={`px-2.5 py-1 rounded-md transition-all ${
+                className={`flex-1 py-1.5 rounded-lg transition-all cursor-pointer ${
                   settings.difficultyMode === 'normal'
-                    ? 'bg-stone-800 text-white font-bold shadow-xs'
-                    : 'text-stone-600 hover:text-stone-900'
+                    ? 'bg-white text-slate-900 font-semibold shadow-2xs'
+                    : 'text-slate-600 hover:text-slate-900'
                 }`}
               >
                 Обычный
@@ -87,88 +103,103 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
             </div>
           </div>
 
-          {/* Punctuation tolerance */}
-          <div className="flex items-center justify-between gap-4">
+          {/* Strict Punctuation */}
+          <div className="flex items-center justify-between gap-4 pb-3 border-b border-black/[0.06]">
             <div>
-              <div className="text-sm font-medium text-stone-800">Strict Punctuation</div>
-              <p className="text-xs text-stone-500">Require exact periods, commas, and hyphens</p>
+              <div className="text-sm font-semibold text-slate-900">Строгая пунктуация</div>
+              <p className="text-xs text-slate-500 font-normal">Требовать точные точки, запятые, дефисы и апострофы</p>
             </div>
-            <input
-              type="checkbox"
-              checked={settings.strictPunctuation}
-              onChange={(e) => update('strictPunctuation', e.target.checked)}
-              className="w-4 h-4 rounded text-stone-900 focus:ring-stone-800 border-stone-300"
-            />
+            <label className="relative inline-flex items-center cursor-pointer shrink-0">
+              <input
+                type="checkbox"
+                checked={settings.strictPunctuation}
+                onChange={(e) => update('strictPunctuation', e.target.checked)}
+                className="sr-only peer"
+              />
+              <div className="w-11 h-6 bg-slate-200 peer-focus:outline-none rounded-full peer peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:rounded-full after:h-5 after:w-5 after:transition-all after:shadow-sm peer-checked:bg-blue-600 transition-colors" />
+            </label>
           </div>
 
-          {/* Capitalization tolerance */}
-          <div className="flex items-center justify-between gap-4">
+          {/* Strict Capitalization */}
+          <div className="flex items-center justify-between gap-4 pb-3 border-b border-black/[0.06]">
             <div>
-              <div className="text-sm font-medium text-stone-800">Strict Capitalization</div>
-              <p className="text-xs text-stone-500">Enforce proper capitalization on first words and proper nouns</p>
+              <div className="text-sm font-semibold text-slate-900">Учитывать регистр (Заглавные буквы)</div>
+              <p className="text-xs text-slate-500 font-normal">Проверять заглавные буквы в начале предложений и именах</p>
             </div>
-            <input
-              type="checkbox"
-              checked={settings.strictCapitalization}
-              onChange={(e) => update('strictCapitalization', e.target.checked)}
-              className="w-4 h-4 rounded text-stone-900 focus:ring-stone-800 border-stone-300"
-            />
+            <label className="relative inline-flex items-center cursor-pointer shrink-0">
+              <input
+                type="checkbox"
+                checked={settings.strictCapitalization}
+                onChange={(e) => update('strictCapitalization', e.target.checked)}
+                className="sr-only peer"
+              />
+              <div className="w-11 h-6 bg-slate-200 peer-focus:outline-none rounded-full peer peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:rounded-full after:h-5 after:w-5 after:transition-all after:shadow-sm peer-checked:bg-blue-600 transition-colors" />
+            </label>
           </div>
 
           {/* Auto advance */}
-          <div className="flex items-center justify-between gap-4">
+          <div className="flex items-center justify-between gap-4 pb-3 border-b border-black/[0.06]">
             <div>
-              <div className="text-sm font-medium text-stone-800">Auto-Advance on 100% Match</div>
-              <p className="text-xs text-stone-500">Proceed to next sentence automatically after brief celebration</p>
+              <div className="text-sm font-semibold text-slate-900">Автопереход при 100% совпадении</div>
+              <p className="text-xs text-slate-500 font-normal">Автоматически переходить к следующей фразе после верного ввода</p>
             </div>
-            <input
-              type="checkbox"
-              checked={settings.autoAdvanceOnSuccess}
-              onChange={(e) => update('autoAdvanceOnSuccess', e.target.checked)}
-              className="w-4 h-4 rounded text-stone-900 focus:ring-stone-800 border-stone-300"
-            />
+            <label className="relative inline-flex items-center cursor-pointer shrink-0">
+              <input
+                type="checkbox"
+                checked={settings.autoAdvanceOnSuccess}
+                onChange={(e) => update('autoAdvanceOnSuccess', e.target.checked)}
+                className="sr-only peer"
+              />
+              <div className="w-11 h-6 bg-slate-200 peer-focus:outline-none rounded-full peer peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:rounded-full after:h-5 after:w-5 after:transition-all after:shadow-sm peer-checked:bg-blue-600 transition-colors" />
+            </label>
           </div>
 
           {/* Replay after correct answer */}
-          <div className="flex items-center justify-between gap-4">
+          <div className="flex items-center justify-between gap-4 pb-3 border-b border-black/[0.06]">
             <div>
-              <div className="text-sm font-medium text-stone-800">Проигрывать после правильного ответа</div>
-              <p className="text-xs text-stone-500">Повтор отрывка с субтитрами без размытия видео для закрепления на слух</p>
+              <div className="text-sm font-semibold text-slate-900">Проигрывать после правильного ответа</div>
+              <p className="text-xs text-slate-500 font-normal">Повтор отрывка с субтитрами без размытия видео для закрепления на слух</p>
             </div>
-            <input
-              type="checkbox"
-              checked={settings.replayAfterCorrect ?? true}
-              onChange={(e) => update('replayAfterCorrect', e.target.checked)}
-              className="w-4 h-4 rounded text-stone-900 focus:ring-stone-800 border-stone-300"
-            />
+            <label className="relative inline-flex items-center cursor-pointer shrink-0">
+              <input
+                type="checkbox"
+                checked={settings.replayAfterCorrect ?? true}
+                onChange={(e) => update('replayAfterCorrect', e.target.checked)}
+                className="sr-only peer"
+              />
+              <div className="w-11 h-6 bg-slate-200 peer-focus:outline-none rounded-full peer peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:rounded-full after:h-5 after:w-5 after:transition-all after:shadow-sm peer-checked:bg-blue-600 transition-colors" />
+            </label>
           </div>
 
           {/* Skip Completed Cues on Rewind */}
-          <div className="flex items-center justify-between gap-4">
+          <div className="flex items-center justify-between gap-4 pb-3 border-b border-black/[0.06]">
             <div>
-              <div className="text-sm font-medium text-stone-800">Просмотр пройденных фраз</div>
-              <p className="text-xs text-stone-500">При перемотке назад уже выполненные предложения воспроизводятся для просмотра без остановки на диктант</p>
+              <div className="text-sm font-semibold text-slate-900">Просмотр пройденных фраз</div>
+              <p className="text-xs text-slate-500 font-normal">При перемотке назад уже выполненные фразы воспроизводятся без остановки</p>
             </div>
-            <input
-              type="checkbox"
-              checked={settings.skipCompletedOnRewind ?? true}
-              onChange={(e) => update('skipCompletedOnRewind', e.target.checked)}
-              className="w-4 h-4 rounded text-stone-900 focus:ring-stone-800 border-stone-300"
-            />
+            <label className="relative inline-flex items-center cursor-pointer shrink-0">
+              <input
+                type="checkbox"
+                checked={settings.skipCompletedOnRewind ?? true}
+                onChange={(e) => update('skipCompletedOnRewind', e.target.checked)}
+                className="sr-only peer"
+              />
+              <div className="w-11 h-6 bg-slate-200 peer-focus:outline-none rounded-full peer peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:rounded-full after:h-5 after:w-5 after:transition-all after:shadow-sm peer-checked:bg-blue-600 transition-colors" />
+            </label>
           </div>
 
           {/* Default Playback Speed */}
-          <div className="pt-2 border-t border-stone-100">
-            <div className="text-sm font-medium text-stone-800 mb-1.5">Default Playback Speed</div>
+          <div className="pt-1">
+            <div className="text-sm font-semibold text-slate-900 mb-2">Скорость воспроизведения по умолчанию</div>
             <div className="flex gap-2">
               {[0.75, 1.0, 1.25].map(speed => (
                 <button
                   key={speed}
                   onClick={() => update('playbackSpeed', speed)}
-                  className={`flex-1 py-1.5 text-xs font-mono font-medium rounded border transition-colors ${
+                  className={`flex-1 py-2 text-xs font-mono font-medium rounded-xl border transition-all cursor-pointer ${
                     settings.playbackSpeed === speed
-                      ? 'bg-stone-900 text-stone-100 border-stone-900'
-                      : 'bg-stone-50 text-stone-700 border-stone-200 hover:bg-stone-100'
+                      ? 'bg-slate-900 text-white border-slate-900 shadow-2xs'
+                      : 'bg-black/[0.03] text-slate-700 border-black/[0.06] hover:bg-black/[0.06]'
                   }`}
                 >
                   {speed}x
@@ -178,12 +209,13 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
           </div>
         </div>
 
-        <div className="px-6 py-3 bg-stone-50 border-t border-stone-100 text-right">
+        {/* Footer */}
+        <div className="px-6 py-4 bg-black/[0.02] border-t border-black/[0.06] flex items-center justify-end">
           <button
             onClick={onClose}
-            className="px-4 py-1.5 text-xs font-medium text-white bg-stone-900 hover:bg-stone-800 rounded-md transition-colors"
+            className="px-5 py-2 text-xs font-medium text-white bg-slate-900 hover:bg-black rounded-xl transition-all cursor-pointer shadow-2xs active:scale-[0.98]"
           >
-            Done
+            Готово
           </button>
         </div>
       </div>

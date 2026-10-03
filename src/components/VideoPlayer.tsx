@@ -31,7 +31,6 @@ import {
   Mic,
   Square,
   Loader2,
-  Sparkles,
   Keyboard,
   Headphones,
   MoreHorizontal,
@@ -820,13 +819,12 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
     }
   }, [onChangeVideoUrl, onUpdateSegments, onUpdateRussianSegments]);
 
-  // Helper: jump to a specific subtitle cue and play it from start
-  const playCue = useCallback((index: number, speed = playbackSpeed) => {
+  // Helper: jump to a specific subtitle cue and play it
+  const playCue = useCallback((index: number, speed = playbackSpeed, forceSeek = false) => {
     if (index < 0 || index >= segments.length) return;
 
     const isDifferentSegment = index !== activeSegmentIndex;
     const seg = segments[index];
-    const isTargetCompleted = Boolean(evaluations[seg.id]?.isFullyCorrect);
     onSelectSegment(index);
     if (isDifferentSegment) {
       setUserInput('');
@@ -845,16 +843,30 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
     setShowCheckmark(false);
     setIsReinforcementReplay(false);
 
-    const targetTime = Math.max(0, seg.startTime + subtitleOffset);
+    const targetStartTime = Math.max(0, seg.startTime + subtitleOffset);
+    const targetEndTime = seg.endTime + subtitleOffset;
+
+    // Check current video position
+    const curTime = isYouTube 
+      ? (ytPlayerRef.current?.getCurrentTime?.() ?? currentTime)
+      : (videoRef.current?.currentTime ?? currentTime);
+
+    // Continuous playback: if video is currently positioned BEFORE or AT this phrase
+    // (e.g. video was playing through or paused in a 1-minute silence/scene preceding this phrase):
+    // DO NOT jump/seek forward over the silence! Let the video play continuously without cutting scenes!
+    const isNaturalFlow = !forceSeek && curTime <= targetEndTime && curTime >= (targetStartTime - 180);
+    const shouldSeek = !isNaturalFlow;
 
     if (isYouTube) {
       if (ytPlayerRef.current && isYtReadyRef.current) {
         ytPlayerRef.current.setPlaybackRate?.(speed);
-        ytPlayerRef.current.seekTo(targetTime, true);
+        if (shouldSeek) {
+          ytPlayerRef.current.seekTo(targetStartTime, true);
+          setCurrentTime(targetStartTime);
+        }
         ytPlayerRef.current.playVideo();
         setIsPlaying(true);
       }
-      setCurrentTime(targetTime);
       return;
     }
 
@@ -862,10 +874,12 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
     if (!video) return;
 
     video.playbackRate = speed;
-    video.currentTime = targetTime;
-    setCurrentTime(targetTime);
+    if (shouldSeek) {
+      video.currentTime = targetStartTime;
+      setCurrentTime(targetStartTime);
+    }
     video.play().then(() => setIsPlaying(true)).catch(console.warn);
-  }, [segments, onSelectSegment, playbackSpeed, subtitleOffset, activeSegmentIndex, playerMode, evaluations, skipCompletedOnRewind, isYouTube]);
+  }, [segments, onSelectSegment, playbackSpeed, subtitleOffset, activeSegmentIndex, playerMode, isYouTube, currentTime]);
 
   // Focus helper: visually highlights the active word box or the first unfilled word box
   const focusWordOrTextInput = useCallback(() => {
@@ -1115,9 +1129,9 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
       const video = videoRef.current;
       if (targetSeg && video) {
         const targetTime = Math.max(0, targetSeg.startTime + subtitleOffset);
-        // Only seek if video is paused and out of range (e.g. manual cue selection),
-        // but never interrupt or jump while video is playing through silence/scenes!
-        if (video.paused && (video.currentTime > targetSeg.endTime + subtitleOffset + 1 || video.currentTime < targetTime - 1.5)) {
+        // Only seek if video is paused and past the end of the phrase,
+        // but never jump forward over silence when video is before the phrase!
+        if (video.paused && (video.currentTime > targetSeg.endTime + subtitleOffset + 1)) {
           video.currentTime = targetTime;
           setCurrentTime(targetTime);
         }
@@ -1345,11 +1359,11 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
   // Helper: jump to previous subtitle cue
   const jumpPrevCue = useCallback(() => {
     if (activeSegmentIndex > 0) {
-      playCue(activeSegmentIndex - 1);
+      playCue(activeSegmentIndex - 1, playbackSpeed, true);
     } else {
       replayCurrentCue();
     }
-  }, [activeSegmentIndex, playCue, replayCurrentCue]);
+  }, [activeSegmentIndex, playCue, replayCurrentCue, playbackSpeed]);
 
   // Helper: jump to next subtitle cue
   const jumpNextCue = useCallback(() => {
@@ -1638,7 +1652,8 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
         } else { // paused -> play
           if (activeSegment) {
             const curTime = ytPlayerRef.current.getCurrentTime?.() || 0;
-            if (curTime >= (activeSegment.endTime + subtitleOffset) || curTime < (activeSegment.startTime + subtitleOffset) - 1) {
+            // Only seek back to start if current time is already at or past the end of the phrase
+            if (curTime >= (activeSegment.endTime + subtitleOffset)) {
               ytPlayerRef.current.seekTo(Math.max(0, activeSegment.startTime + subtitleOffset), true);
             }
           }
@@ -1660,7 +1675,7 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
     if (!video) return;
 
     if (video.paused) {
-      if (activeSegment && (video.currentTime >= (activeSegment.endTime + subtitleOffset) || video.currentTime < (activeSegment.startTime + subtitleOffset) - 1)) {
+      if (activeSegment && (video.currentTime >= (activeSegment.endTime + subtitleOffset))) {
         video.currentTime = Math.max(0, activeSegment.startTime + subtitleOffset);
       }
       if (playerMode === 'practice') {
@@ -1724,43 +1739,18 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
 
           // Guard against false triggers while video is seeking to the start of the cue
           if (time >= effectiveEndTime && time > cueStartTime + minPlayDuration) {
-            // Reinforcement replay finished -> seamless flow into next subtitle without stutter or mini-pause
+            // Reinforcement replay finished -> seamless transition into next phrase playback & dictation
             if (isReinforcementReplay) {
-              isTransitioningRef.current = true;
               setIsReinforcementReplay(false);
               setShowCheckmark(false);
               onAdvanceNextSegment();
 
               if (activeSegmentIndex < segments.length - 1) {
-                const nextSeg = segments[activeSegmentIndex + 1];
-                const nextStart = Math.max(0, nextSeg.startTime + subtitleOffset);
-                onSelectSegment(activeSegmentIndex + 1);
-                setUserInput('');
-                setWordInputs({});
-                setActiveWordIndex(0);
-                setRevealedWordIndices(new Set());
-                setCurrentDiff(null);
-                setHintsRevealed(0);
-                setVoiceState('idle');
-                setVoiceErrorMessage(null);
-                speechSessionRef.current?.abort();
-                setShowPracticeOverlay(false);
-
-                // If gap between phrases is noticeable (> 0.4s), seek smoothly to next phrase start
-                if (Math.abs(time - nextStart) > 0.4) {
-                  if (isYouTube) {
-                    ytPlayerRef.current?.seekTo(nextStart, true);
-                  } else if (videoRef.current) {
-                    videoRef.current.currentTime = nextStart;
-                  }
-                }
+                playCue(activeSegmentIndex + 1);
               } else {
                 setShowPracticeOverlay(true);
                 focusWordOrTextInput();
               }
-              setTimeout(() => {
-                isTransitioningRef.current = false;
-              }, 400);
               return;
             }
 
@@ -1840,36 +1830,16 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
 
       if (!e.currentTarget.seeking && curTime >= effectiveEndTime && curTime > cueStartTime + minPlayDuration) {
         if (isReinforcementReplay) {
-          isTransitioningRef.current = true;
           setIsReinforcementReplay(false);
           setShowCheckmark(false);
           onAdvanceNextSegment();
 
           if (activeSegmentIndex < segments.length - 1) {
-            const nextSeg = segments[activeSegmentIndex + 1];
-            const nextStart = Math.max(0, nextSeg.startTime + subtitleOffset);
-            onSelectSegment(activeSegmentIndex + 1);
-            setUserInput('');
-            setWordInputs({});
-            setActiveWordIndex(0);
-            setRevealedWordIndices(new Set());
-            setCurrentDiff(null);
-            setHintsRevealed(0);
-            setVoiceState('idle');
-            setVoiceErrorMessage(null);
-            speechSessionRef.current?.abort();
-            setShowPracticeOverlay(false);
-
-            if (Math.abs(curTime - nextStart) > 0.4) {
-              e.currentTarget.currentTime = nextStart;
-            }
+            playCue(activeSegmentIndex + 1);
           } else {
             setShowPracticeOverlay(true);
             focusWordOrTextInput();
           }
-          setTimeout(() => {
-            isTransitioningRef.current = false;
-          }, 400);
           return;
         }
 
@@ -1909,7 +1879,7 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
       const exactIdx = segments.findIndex(s => targetTime >= (s.startTime + subtitleOffset) && targetTime <= (s.endTime + subtitleOffset));
       const chosenIdx = exactIdx !== -1 ? exactIdx : segments.findIndex(s => (s.startTime + subtitleOffset) >= targetTime);
       const safeIdx = chosenIdx !== -1 ? chosenIdx : 0;
-      playCue(safeIdx);
+      playCue(safeIdx, playbackSpeed, true);
     } else {
       if (isYouTube) {
         ytPlayerRef.current?.seekTo(targetTime, true);
@@ -1968,14 +1938,15 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
       if (replayAfterCorrect || forceReplay) {
         setIsReinforcementReplay(true);
 
+        const startTarget = Math.max(0, activeSegment.startTime + subtitleOffset);
         if (isYouTube) {
-          ytPlayerRef.current?.seekTo(activeSegment.startTime, true);
+          ytPlayerRef.current?.seekTo(startTarget, true);
           ytPlayerRef.current?.playVideo();
           setIsPlaying(true);
         } else {
           const video = videoRef.current;
           if (video) {
-            video.currentTime = activeSegment.startTime;
+            video.currentTime = startTarget;
             video.play().then(() => setIsPlaying(true)).catch(console.warn);
           }
         }
@@ -2251,7 +2222,7 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
     if (voiceState === 'revealing') {
       return (
         <div className="w-13 h-13 sm:w-14 sm:h-14 rounded-full bg-sky-500/20 border border-sky-400/40 text-sky-200 flex items-center justify-center shadow-lg animate-pulse">
-          <Sparkles className="w-6 h-6 text-sky-300" />
+          <Languages className="w-6 h-6 text-sky-300" />
         </div>
       );
     }
@@ -2603,8 +2574,8 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
     setShowCheckmark(false);
     setIsReinforcementReplay(false);
     isReplayingCueRef.current = false;
-    playCue(prevIdx);
-  }, [segments, activeSegmentIndex, playCue]);
+    playCue(prevIdx, playbackSpeed, true);
+  }, [segments, activeSegmentIndex, playCue, playbackSpeed]);
 
   // Skip / Continue to next subtitle cue
   const handleSkipOrContinue = useCallback(() => {
@@ -3129,10 +3100,10 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
               <button
                 onClick={() => setIsQuickSubModalOpen(true)}
                 className="px-3.5 py-1.5 rounded-full bg-gradient-to-r from-sky-500 to-indigo-600 hover:from-sky-600 hover:to-indigo-700 backdrop-blur-md text-white text-xs font-bold shadow-lg transition-all flex items-center gap-1.5 cursor-pointer shadow-sky-500/25 animate-pulse"
-                title="Распознать речь через Whisper AI или добавить субтитры"
+                title="Распознать речь через Whisper или добавить субтитры"
               >
-                <Sparkles className="w-3.5 h-3.5" />
-                <span>Whisper AI / Субтитры</span>
+                <Languages className="w-3.5 h-3.5" />
+                <span>Whisper / Субтитры</span>
               </button>
               <button
                 onClick={() => enSubFileInputRef.current?.click()}
@@ -4530,8 +4501,8 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
                         title="Распознать речь через Whisper AI или отредактировать субтитры"
                       >
                         <div className="flex items-center gap-2">
-                          <Sparkles className="w-3.5 h-3.5 text-sky-400 shrink-0" />
-                          <span className="text-xs font-medium">Whisper AI / Субтитры</span>
+                          <Languages className="w-3.5 h-3.5 text-sky-400 shrink-0" />
+                          <span className="text-xs font-medium">Whisper / Субтитры</span>
                         </div>
                         <ChevronRight className="w-3.5 h-3.5 text-sky-400/70" />
                       </button>

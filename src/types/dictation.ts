@@ -5,6 +5,15 @@ export interface SubtitleCue {
   text: string;
 }
 
+export interface WordTiming {
+  word: string;
+  punctuatedWord?: string;
+  start: number;
+  end: number;
+  confidence?: number;
+  speaker?: number;
+}
+
 export interface DictationSegment {
   id: string;
   index: number;
@@ -13,6 +22,8 @@ export interface DictationSegment {
   text: string;
   cleanText: string;
   words: string[];
+  wordTimings?: WordTiming[];
+  speaker?: number;
 }
 
 export interface Lesson {

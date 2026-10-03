@@ -8,7 +8,7 @@ import {
   FileVideo, 
   FileText,
   Loader2,
-  Sparkles,
+  CheckCircle2,
   Youtube
 } from 'lucide-react';
 import { Lesson, Series } from '../types/dictation';
@@ -525,7 +525,7 @@ export const SetupEpisodeMediaModal: React.FC<SetupEpisodeMediaModalProps> = ({
                       </span>
                       {subtitleCuesCount !== null && (
                         <span className="text-[11px] font-semibold text-emerald-600 flex items-center gap-1">
-                          <Sparkles className="w-3 h-3" />
+                          <CheckCircle2 className="w-3 h-3" />
                           <span>Обнаружено {subtitleCuesCount} фраз для тренировки</span>
                         </span>
                       )}
