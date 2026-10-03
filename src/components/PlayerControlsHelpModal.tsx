@@ -108,12 +108,6 @@ export const PlayerControlsHelpModal: React.FC<PlayerControlsHelpModalProps> = (
             </div>
 
             <div className="flex items-baseline gap-2">
-              <span className="font-mono font-bold text-amber-300 shrink-0">B / M</span>
-              <span className="text-white/40">—</span>
-              <span className="text-white/80">шторка: скрыть встроенные субтитры в видео/YouTube</span>
-            </div>
-
-            <div className="flex items-baseline gap-2">
               <span className="font-mono font-bold text-sky-300 shrink-0">1,2...9</span>
               <span className="text-white/40">—</span>
               <span className="text-white/80">переключить язык субтитров</span>

@@ -35,8 +35,7 @@ import {
   Headphones,
   MoreHorizontal,
   List,
-  Youtube,
-  Shield
+  Youtube
 } from 'lucide-react';
 import { QuickSubtitleModal } from './QuickSubtitleModal';
 import { DictationSegment, DictationSettings, SegmentEvaluation } from '../types/dictation';
@@ -153,23 +152,6 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
   const [ytEmbedError, setYtEmbedError] = useState<string | null>(null);
   const [ytNativeCaptionsEnabled, setYtNativeCaptionsEnabled] = useState<boolean>(false);
   const [ytNativeControlsEnabled, setYtNativeControlsEnabled] = useState<boolean>(false);
-  const [isSubtitleMaskActive, setIsSubtitleMaskActive] = useState<boolean>(() => {
-    try {
-      const saved = localStorage.getItem('dictalearn_subtitle_mask');
-      if (saved !== null) return saved === 'true';
-      return false;
-    } catch {
-      return false;
-    }
-  });
-  const [subtitleMaskHeight, setSubtitleMaskHeight] = useState<number>(() => {
-    try {
-      const val = Number(localStorage.getItem('dictalearn_sub_mask_height'));
-      return val >= 15 && val <= 40 ? val : 24;
-    } catch {
-      return 24;
-    }
-  });
   const [isQuickSubModalOpen, setIsQuickSubModalOpen] = useState<boolean>(false);
 
   // Player Modes: 'practice' (интерактивный диктант) vs 'watch' (непрерывный просмотр без пауз)
@@ -2900,17 +2882,6 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
       } else if (e.key === '=' || e.key === '+') {
         e.preventDefault();
         increaseSubtitleSize();
-      } else if (e.key === 'b' || e.key === 'B' || e.key === 'и' || e.key === 'И' || e.key === 'm' || e.key === 'M' || e.key === 'ь' || e.key === 'Ь') {
-        e.preventDefault();
-        setIsSubtitleMaskActive(prev => {
-          const next = !prev;
-          try {
-            localStorage.setItem('dictalearn_subtitle_mask', next ? 'true' : 'false');
-          } catch {}
-          setSyncFeedbackBadge(`Шторка субтитров: ${next ? 'ВКЛ (видео скрыто снизу)' : 'ВЫКЛ'}`);
-          setTimeout(() => setSyncFeedbackBadge(null), 1500);
-          return next;
-        });
       } else if (e.key === 'c' || e.key === 'C' || e.key === 'с' || e.key === 'С') {
         if (isYouTube) {
           e.preventDefault();
@@ -3101,52 +3072,26 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
       )}
 
       {/* Top Left Badges (Only shown for non-YouTube local videos if needed; YouTube top header is completely clean) */}
-      {!isYouTube && (
+      {!isYouTube && segments.length === 0 && (
         <div className="absolute top-4 left-4 z-30 flex flex-wrap items-center gap-2 max-w-[85%]">
-          {/* Quick Mask Subtitles button (Шторка от субтитров в видео) */}
-          <button
-            onClick={() => {
-              setIsSubtitleMaskActive(prev => {
-                const next = !prev;
-                try {
-                  localStorage.setItem('dictalearn_subtitle_mask', next ? 'true' : 'false');
-                } catch {}
-                setSyncFeedbackBadge(`Шторка субтитров: ${next ? 'ВКЛ (титры скрыты)' : 'ВЫКЛ'}`);
-                setTimeout(() => setSyncFeedbackBadge(null), 1800);
-                return next;
-              });
-            }}
-            className={`px-3 py-1.5 rounded-full backdrop-blur-md text-xs font-semibold shadow-lg transition-all flex items-center gap-1.5 cursor-pointer border ${
-              isSubtitleMaskActive
-                ? 'bg-amber-500/30 border-amber-400 text-amber-300 shadow-amber-500/20'
-                : 'bg-black/70 hover:bg-black/90 border-white/20 text-white/70 hover:text-white'
-            }`}
-            title="Скрыть встроенные в видео субтитры шторкой"
-          >
-            <Shield className="w-3.5 h-3.5 text-amber-400" />
-            <span>{isSubtitleMaskActive ? 'Шторка: ВКЛ' : 'Шторка субтитров'}</span>
-          </button>
-
-          {segments.length === 0 && (
-            <div className="flex items-center gap-2">
-              <button
-                onClick={() => setIsQuickSubModalOpen(true)}
-                className="px-3.5 py-1.5 rounded-full bg-gradient-to-r from-sky-500 to-indigo-600 hover:from-sky-600 hover:to-indigo-700 backdrop-blur-md text-white text-xs font-bold shadow-lg transition-all flex items-center gap-1.5 cursor-pointer shadow-sky-500/25 animate-pulse"
-                title="Распознать речь через Whisper или добавить субтитры"
-              >
-                <Languages className="w-3.5 h-3.5" />
-                <span>Whisper / Субтитры</span>
-              </button>
-              <button
-                onClick={() => enSubFileInputRef.current?.click()}
-                className="px-3 py-1.5 rounded-full bg-black/75 hover:bg-black/90 backdrop-blur-md border border-white/20 hover:border-white/40 text-white/80 hover:text-white text-xs font-semibold shadow-lg transition-all flex items-center gap-1.5 cursor-pointer"
-                title="Загрузить субтитры (.srt / .vtt) с компьютера"
-              >
-                <Upload className="w-3.5 h-3.5" />
-                <span>Файл .srt / .vtt</span>
-              </button>
-            </div>
-          )}
+          <div className="flex items-center gap-2">
+            <button
+              onClick={() => setIsQuickSubModalOpen(true)}
+              className="px-3.5 py-1.5 rounded-full bg-gradient-to-r from-sky-500 to-indigo-600 hover:from-sky-600 hover:to-indigo-700 backdrop-blur-md text-white text-xs font-bold shadow-lg transition-all flex items-center gap-1.5 cursor-pointer shadow-sky-500/25 animate-pulse"
+              title="Распознать речь через Whisper или добавить субтитры"
+            >
+              <Languages className="w-3.5 h-3.5" />
+              <span>Whisper / Субтитры</span>
+            </button>
+            <button
+              onClick={() => enSubFileInputRef.current?.click()}
+              className="px-3 py-1.5 rounded-full bg-black/75 hover:bg-black/90 backdrop-blur-md border border-white/20 hover:border-white/40 text-white/80 hover:text-white text-xs font-semibold shadow-lg transition-all flex items-center gap-1.5 cursor-pointer"
+              title="Загрузить субтитры (.srt / .vtt) с компьютера"
+            >
+              <Upload className="w-3.5 h-3.5" />
+              <span>Файл .srt / .vtt</span>
+            </button>
+          </div>
         </div>
       )}
 
@@ -3200,43 +3145,7 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
               />
             )}
 
-            {/* Subtitle Mask: frosted dark bar covering the bottom area of video to hide burnt-in / YouTube CC subtitles */}
-            {isSubtitleMaskActive && (
-              <div 
-                style={{ height: `${subtitleMaskHeight}%` }}
-                className="absolute bottom-0 left-0 right-0 bg-black/95 backdrop-blur-xl z-20 pointer-events-none flex flex-col items-center justify-between py-2 px-4 shadow-[0_-10px_25px_rgba(0,0,0,0.8)] border-t border-white/10 transition-all duration-200"
-              >
-                <div className="flex items-center gap-3">
-                  <span className="text-[11px] text-amber-300 font-mono tracking-wide px-3 py-0.5 rounded-full bg-black/80 border border-amber-400/40 flex items-center gap-1.5 shadow-sm">
-                    <Shield className="w-3.5 h-3.5 text-amber-400" />
-                    <span>Шторка: субтитры в видео скрыты (B / M)</span>
-                  </span>
-                  <div className="pointer-events-auto flex items-center gap-1 text-[10px] font-mono text-white/60 bg-black/70 rounded-full px-2.5 py-0.5 border border-white/10">
-                    <span className="text-white/40">Высота:</span>
-                    {[18, 24, 30].map((h) => (
-                      <button
-                        key={h}
-                        type="button"
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          setSubtitleMaskHeight(h);
-                          try {
-                            localStorage.setItem('dictalearn_sub_mask_height', String(h));
-                          } catch {}
-                        }}
-                        className={`px-1.5 py-0.5 rounded cursor-pointer transition-colors ${
-                          subtitleMaskHeight === h 
-                            ? 'bg-amber-500 text-black font-bold' 
-                            : 'hover:text-white hover:bg-white/10'
-                        }`}
-                      >
-                        {h}%
-                      </button>
-                    ))}
-                  </div>
-                </div>
-              </div>
-            )}
+
 
             {ytEmbedError && (
               <div className="absolute inset-0 bg-slate-950/90 flex flex-col items-center justify-center p-6 text-center z-20">
@@ -3266,43 +3175,7 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
               onLoadedMetadata={handleLoadedMetadata}
               className="w-full h-full object-contain"
             />
-            {/* Subtitle Mask for native video with hardcoded subs */}
-            {isSubtitleMaskActive && (
-              <div 
-                style={{ height: `${subtitleMaskHeight}%` }}
-                className="absolute bottom-0 left-0 right-0 bg-black/95 backdrop-blur-xl z-20 pointer-events-none flex flex-col items-center justify-between py-2 px-4 shadow-[0_-10px_25px_rgba(0,0,0,0.8)] border-t border-white/10 transition-all duration-200"
-              >
-                <div className="flex items-center gap-3">
-                  <span className="text-[11px] text-amber-300 font-mono tracking-wide px-3 py-0.5 rounded-full bg-black/80 border border-amber-400/40 flex items-center gap-1.5 shadow-sm">
-                    <Shield className="w-3.5 h-3.5 text-amber-400" />
-                    <span>Шторка: субтитры в видео скрыты (B / M)</span>
-                  </span>
-                  <div className="pointer-events-auto flex items-center gap-1 text-[10px] font-mono text-white/60 bg-black/70 rounded-full px-2.5 py-0.5 border border-white/10">
-                    <span className="text-white/40">Высота:</span>
-                    {[18, 24, 30].map((h) => (
-                      <button
-                        key={h}
-                        type="button"
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          setSubtitleMaskHeight(h);
-                          try {
-                            localStorage.setItem('dictalearn_sub_mask_height', String(h));
-                          } catch {}
-                        }}
-                        className={`px-1.5 py-0.5 rounded cursor-pointer transition-colors ${
-                          subtitleMaskHeight === h 
-                            ? 'bg-amber-500 text-black font-bold' 
-                            : 'hover:text-white hover:bg-white/10'
-                        }`}
-                      >
-                        {h}%
-                      </button>
-                    ))}
-                  </div>
-                </div>
-              </div>
-            )}
+
           </div>
         )}
 
@@ -4466,36 +4339,7 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
                         <span className="text-[10px] text-white/30 font-mono">[2]</span>
                       </label>
 
-                      {/* Tool 3: Subtitle Blocker Mask (Шторка от субтитров в видео) */}
-                      <div 
-                        onClick={() => {
-                          setIsSubtitleMaskActive(prev => {
-                            const next = !prev;
-                            try {
-                              localStorage.setItem('dictalearn_subtitle_mask', next ? 'true' : 'false');
-                            } catch {}
-                            return next;
-                          });
-                        }}
-                        className={`flex items-center justify-between p-2 rounded-xl border transition-colors cursor-pointer ${
-                          isSubtitleMaskActive
-                            ? 'bg-amber-500/20 border-amber-400/40 text-amber-200'
-                            : 'bg-white/5 border-white/10 text-white/70 hover:bg-white/10 hover:text-white'
-                        }`}
-                      >
-                        <div className="flex items-center gap-2.5">
-                          <div className={`w-4 h-4 rounded flex items-center justify-center text-[10px] font-bold ${
-                            isSubtitleMaskActive ? 'bg-amber-500 text-black' : 'bg-white/20 text-white/60'
-                          }`}>
-                            {isSubtitleMaskActive ? '✓' : ''}
-                          </div>
-                          <div>
-                            <span className="text-xs font-medium block">Шторка субтитров</span>
-                            <span className="text-[9px] text-white/40 block">Скрывает встроенные в видео титры</span>
-                          </div>
-                        </div>
-                        <span className="text-[10px] text-white/30 font-mono">[B]</span>
-                      </div>
+
 
                       {/* Tool 4: YouTube Native CC (if YouTube) */}
                       {isYouTube && (

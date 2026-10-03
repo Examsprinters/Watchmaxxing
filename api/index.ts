@@ -216,11 +216,76 @@ function parseYouTubeId(input: string): string | null {
   return match ? (match[1] || match[0]) : null;
 }
 
-// 1. YouTube Audio Stream Endpoint for Vercel Serverless
+// Helper to extract Instagram shortcode
+function parseInstagramShortcode(input: string): string | null {
+  if (!input) return null;
+  const match = input.match(/(?:instagram\.com|instagr\.am)\/(?:reel|reels|p|tv)\/([A-Za-z0-9_-]+)/i) ||
+                input.match(/instagram\.com\/share\/reel\/([A-Za-z0-9_-]+)/i);
+  return match ? match[1] : null;
+}
+
+// Instagram Info Endpoint for Vercel
+app.all('/api/instagram/info', async (req, res) => {
+  const rawUrl = (req.body?.url || req.query?.url || '') as string;
+  const shortcode = parseInstagramShortcode(rawUrl);
+  if (!shortcode) {
+    return res.status(400).json({ error: 'Неверная ссылка Instagram' });
+  }
+
+  try {
+    const oembedRes = await fetch(`https://api.instagram.com/oembed/?url=${encodeURIComponent(rawUrl)}`, {
+      signal: AbortSignal.timeout(5000),
+    });
+    if (oembedRes.ok) {
+      const data = (await oembedRes.json()) as any;
+      return res.json({
+        success: true,
+        shortcode,
+        title: data.title || `Instagram Reel (${shortcode})`,
+        author: data.author_name || 'Instagram Creator',
+        thumbnail: data.thumbnail_url || '',
+        videoUrl: `/api/instagram/stream?id=${shortcode}`,
+      });
+    }
+  } catch {}
+
+  return res.json({
+    success: true,
+    shortcode,
+    title: `Instagram Reel (${shortcode})`,
+    author: 'Instagram',
+    videoUrl: `/api/instagram/stream?id=${shortcode}`,
+  });
+});
+
+// 1. YouTube & Instagram Audio Stream Endpoint for Vercel Serverless
 app.all('/api/youtube/audio', async (req, res) => {
   const rawUrl = (req.body?.url || req.query?.url || '') as string;
   const rawId = (req.body?.videoId || req.body?.id || req.query?.id || req.query?.videoId || '') as string;
   const combined = `${rawUrl} ${rawId}`;
+
+  // Check Instagram
+  const igShortcode = parseInstagramShortcode(combined);
+  if (igShortcode) {
+    // In Serverless, try public Instagram video converter
+    try {
+      const igRes = await fetch(`https://api.vkrdown.com/web/app/instagram.php?vkr=${encodeURIComponent(rawUrl || `https://www.instagram.com/reel/${igShortcode}/`)}`, {
+        signal: AbortSignal.timeout(8000),
+      });
+      if (igRes.ok) {
+        const data = (await igRes.json()) as any;
+        const videoUrl = data?.data?.video || data?.data?.download;
+        if (videoUrl) {
+          const streamRes = await fetch(videoUrl);
+          if (streamRes.ok) {
+            const buf = Buffer.from(await streamRes.arrayBuffer());
+            res.setHeader('Content-Type', 'audio/wav');
+            return res.send(buf);
+          }
+        }
+      }
+    } catch {}
+  }
 
   const videoId = parseYouTubeId(combined);
 
@@ -579,13 +644,26 @@ app.post('/api/deepgram/transcribe', async (req, res) => {
   try {
     let audioBuffer: Buffer | null = null;
     const contentType = (req.headers['content-type'] as string) || 'audio/wav';
+    let parsedBody: any = null;
 
-    if (Buffer.isBuffer(req.body) && req.body.length > 500) {
-      audioBuffer = req.body;
+    if (Buffer.isBuffer(req.body)) {
+      if (req.body.length > 0 && req.body.length < 5000 && req.body[0] === 0x7B /* '{' */) {
+        try {
+          parsedBody = JSON.parse(req.body.toString('utf-8'));
+        } catch {}
+      }
+      if (!parsedBody && req.body.length > 500) {
+        audioBuffer = req.body;
+      }
+    } else if (req.body && typeof req.body === 'object') {
+      parsedBody = req.body;
     }
 
+    const rawId = (req.query?.videoId || req.query?.id || parsedBody?.videoId || parsedBody?.id || '') as string;
+    const rawUrl = (req.query?.url || parsedBody?.url || '') as string;
+
     // Direct audio URL via JSON payload
-    if (!audioBuffer && req.body && typeof req.body === 'object' && req.body.audioUrl) {
+    if (!audioBuffer && parsedBody && parsedBody.audioUrl) {
       const deepgramUrl = 'https://api.deepgram.com/v1/listen?model=nova-3&smart_format=true&punctuate=true&paragraphs=true&utterances=true&diarize=true';
       const dgRes = await fetch(deepgramUrl, {
         method: 'POST',
@@ -593,7 +671,7 @@ app.post('/api/deepgram/transcribe', async (req, res) => {
           'Authorization': `Token ${apiKey}`,
           'Content-Type': 'application/json',
         },
-        body: JSON.stringify({ url: req.body.audioUrl }),
+        body: JSON.stringify({ url: parsedBody.audioUrl }),
         signal: AbortSignal.timeout(60000),
       });
 
@@ -614,7 +692,7 @@ app.post('/api/deepgram/transcribe', async (req, res) => {
     }
 
     if (!audioBuffer || audioBuffer.length < 500) {
-      return res.status(400).json({ error: 'Аудиопоток не предоставлен для распознавания в Deepgram' });
+      return res.status(400).json({ error: 'Не удалось извлечь аудиодорожку из видео. Проверьте доступность ролика или используйте локальное распознавание.' });
     }
 
     // Call Deepgram Nova-3 API with binary audio buffer (utterances + paragraphs + word timings)
