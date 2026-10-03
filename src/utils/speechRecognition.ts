@@ -648,14 +648,14 @@ export class BrowserSpeechSession {
       this.latestAlternatives = [];
       this.onStartCallback?.();
 
-      // Safety watchdog: max 12s total listening without speech
+      // Safety watchdog: max 10s total listening without speech
       this.clearTimers();
       this.safetyTimer = setTimeout(() => {
         if (this.isListening && !this.latestTranscript) {
           this.stop();
-          this.onErrorCallback?.('Речь не обнаружена. Попробуйте сказать громче или ближе к микрофону.', false);
+          this.onErrorCallback?.('Речь не обнаружена. Для голосового ввода используйте Google Chrome.', false);
         }
-      }, 12000);
+      }, 10000);
     };
 
     this.recognition.onresult = (event: any) => {
@@ -714,14 +714,16 @@ export class BrowserSpeechSession {
 
       if (error === 'no-speech') {
         this.onErrorCallback?.('Речь не распознана. Попробуйте сказать фразу ещё раз.', false);
-      } else if (error === 'not-allowed' || error === 'service-not-allowed') {
+      } else if (error === 'not-allowed') {
         this.onErrorCallback?.('Доступ к микрофону запрещён. Разрешите микрофон в настройках браузера.', true);
+      } else if (error === 'service-not-allowed' || error === 'network') {
+        this.onErrorCallback?.('Сервис распознавания недоступен в этом браузере. Используйте Google Chrome.', false);
       } else if (error === 'audio-capture') {
         this.onErrorCallback?.('Микрофон не обнаружен. Проверьте подключение микрофона.', false);
       } else if (error === 'aborted') {
         // User cancelled intentionally
       } else {
-        this.onErrorCallback?.(`Ошибка распознавания: ${error || 'попробуйте снова'}`, false);
+        this.onErrorCallback?.(`Для голосового ввода используйте Google Chrome (${error || 'попробуйте снова'})`, false);
       }
     };
 
