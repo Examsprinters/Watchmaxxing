@@ -213,7 +213,7 @@ async function startServer() {
   const app = express();
   const PORT = 3000;
 
-  app.use('/api/deepgram/transcribe', express.raw({ type: ['audio/*', 'application/octet-stream'], limit: '100mb' }));
+  app.use('/api/deepgram/transcribe', express.raw({ type: '*/*', limit: '100mb' }));
   app.use(express.json({ limit: '10mb' }));
   app.use('/api/audio/normalize', express.raw({ type: '*/*', limit: '150mb' }));
 

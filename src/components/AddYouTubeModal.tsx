@@ -303,7 +303,7 @@ export const AddYouTubeModal: React.FC<AddYouTubeModalProps> = ({
         dgRes = await fetch(`/api/deepgram/transcribe?videoId=${videoId}`, {
           method: 'POST',
           headers: {
-            'Content-Type': audioBlob.type || 'audio/wav',
+            'Content-Type': 'audio/wav',
           },
           body: audioBlob,
         });

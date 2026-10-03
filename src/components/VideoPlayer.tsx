@@ -178,6 +178,22 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
     return (segments && segments.length > 0) ? 'practice' : 'watch';
   });
 
+  // Automatically ensure practice mode when segments arrive (unless explicitly in watch mode)
+  useEffect(() => {
+    if (segments && segments.length > 0) {
+      setPlayerMode(prev => {
+        if (prev === 'watch') {
+          try {
+            const saved = localStorage.getItem('dictalearn_player_mode');
+            if (saved === 'watch') return 'watch';
+          } catch {}
+          return 'practice';
+        }
+        return prev;
+      });
+    }
+  }, [segments]);
+
   // Explicit tracking for active phrase replay (both 1.0x and 0.75x slow repeat)
   const isReplayingCueRef = useRef<boolean>(false);
   const isTransitioningRef = useRef<boolean>(false);
@@ -851,10 +867,9 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
       ? (ytPlayerRef.current?.getCurrentTime?.() ?? currentTime)
       : (videoRef.current?.currentTime ?? currentTime);
 
-    // Continuous playback: if video is currently positioned BEFORE or AT this phrase
-    // (e.g. video was playing through or paused in a 1-minute silence/scene preceding this phrase):
-    // DO NOT jump/seek forward over the silence! Let the video play continuously without cutting scenes!
-    const isNaturalFlow = !forceSeek && curTime <= targetEndTime && curTime >= (targetStartTime - 180);
+    // Continuous playback: if video is currently positioned immediately before or at this phrase (within 1.5s):
+    // Let the audio flow naturally. If video is further away, seek directly to targetStartTime so user never waits!
+    const isNaturalFlow = !forceSeek && curTime <= targetEndTime && curTime >= (targetStartTime - 1.5);
     const shouldSeek = !isNaturalFlow;
 
     if (isYouTube) {
@@ -1648,6 +1663,10 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
         if (state === 1) { // playing -> pause
           ytPlayerRef.current.pauseVideo();
           setIsPlaying(false);
+          if (playerMode === 'practice') {
+            setShowPracticeOverlay(true);
+            focusWordOrTextInput();
+          }
           setPlayPauseIndicator('pause');
         } else { // paused -> play
           if (activeSegment) {
@@ -1658,7 +1677,7 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
             }
           }
           if (playerMode === 'practice') {
-            setShowPracticeOverlay(true);
+            setShowPracticeOverlay(false);
           } else {
             setShowPracticeOverlay(false);
           }
@@ -1678,11 +1697,7 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
       if (activeSegment && (video.currentTime >= (activeSegment.endTime + subtitleOffset))) {
         video.currentTime = Math.max(0, activeSegment.startTime + subtitleOffset);
       }
-      if (playerMode === 'practice') {
-        setShowPracticeOverlay(true);
-      } else {
-        setShowPracticeOverlay(false);
-      }
+      setShowPracticeOverlay(false);
       video.play().then(() => {
         setIsPlaying(true);
         setPlayPauseIndicator('play');
@@ -1691,10 +1706,14 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
     } else {
       video.pause();
       setIsPlaying(false);
+      if (playerMode === 'practice') {
+        setShowPracticeOverlay(true);
+        focusWordOrTextInput();
+      }
       setPlayPauseIndicator('pause');
       setTimeout(() => setPlayPauseIndicator(null), 500);
     }
-  }, [activeSegment, subtitleOffset, playerMode, isYouTube]);
+  }, [activeSegment, subtitleOffset, playerMode, isYouTube, focusWordOrTextInput]);
 
   // HIGH-PRECISION SUBTITLE BOUNDARY MONITOR (60fps animation frame loop)
   useEffect(() => {
@@ -1725,6 +1744,19 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
           const effectiveEndTime = activeSegment.endTime + subtitleOffset;
           const cueStartTime = activeSegment.startTime + subtitleOffset;
           const minPlayDuration = Math.min(0.2, Math.max(0.05, (activeSegment.endTime - activeSegment.startTime) * 0.4));
+
+          // In practice mode during free playback/seeking: if current time is outside the current active cue boundaries, sync active cue to current playback position
+          if (playerMode === 'practice' && !isReplayingCueRef.current && segments.length > 0) {
+            if (time < (cueStartTime - 0.6) || time > (effectiveEndTime + 0.6)) {
+              const matchingIndex = segments.findIndex(
+                s => time >= (s.startTime + subtitleOffset - 0.1) && time <= (s.endTime + subtitleOffset + 0.2)
+              );
+              if (matchingIndex !== -1 && matchingIndex !== activeSegmentIndex) {
+                onSelectSegment(matchingIndex);
+                return;
+              }
+            }
+          }
 
           // 1. REPLAY COMPLETION CHECK (handles repeat at 0.75x, 1.0x, Tab, R, etc.)
           if (isReplayingCueRef.current) {
