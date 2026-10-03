@@ -30,7 +30,7 @@ interface DeepgramSegmentData {
 }
 
 // Cut long sentence in half near the center, respecting natural clause punctuation, never leaving orphans
-function splitSentenceInHalf(words: any[], maxWords = 11, maxDuration = 5.5): any[][] {
+function splitSentenceInHalf(words: any[], maxWords = 10, maxDuration = 4.8): any[][] {
   if (!words || words.length === 0) return [];
   const duration = words[words.length - 1].end - words[0].start;
   if (words.length <= maxWords && duration <= maxDuration) {
@@ -39,8 +39,8 @@ function splitSentenceInHalf(words: any[], maxWords = 11, maxDuration = 5.5): an
 
   // Cut roughly in half (between 35% and 65% of words)
   const mid = Math.floor(words.length / 2);
-  const minSplit = Math.max(3, Math.floor(words.length * 0.35));
-  const maxSplit = Math.min(words.length - 3, Math.ceil(words.length * 0.65));
+  const minSplit = Math.max(2, Math.floor(words.length * 0.35));
+  const maxSplit = Math.min(words.length - 2, Math.ceil(words.length * 0.65));
 
   let bestSplit = mid;
   let bestScore = -Infinity;
@@ -56,7 +56,7 @@ function splitSentenceInHalf(words: any[], maxWords = 11, maxDuration = 5.5): an
     // Comma, colon, semicolon, dash
     if (/[,;—:]$/.test(prevPunct)) score += 50;
     // Conjunctions at start of next half
-    if (['and', 'but', 'because', 'so', 'that', 'which', 'when', 'if', 'or', 'while', 'though', 'even', 'to'].includes(currWord)) score += 30;
+    if (['and', 'but', 'because', 'so', 'that', 'which', 'when', 'if', 'or', 'while', 'though', 'even', 'to', 'then'].includes(currWord)) score += 30;
     // Natural speech pause
     if (pause > 0.15) score += Math.min(30, pause * 60);
 
@@ -76,10 +76,10 @@ function splitSentenceInHalf(words: any[], maxWords = 11, maxDuration = 5.5): an
   return [...splitSentenceInHalf(left, maxWords, maxDuration), ...splitSentenceInHalf(right, maxWords, maxDuration)];
 }
 
-// Convert Deepgram output into sentences:
-// 1. Sentences are kept whole, or cut in half if long.
-// 2. Short sentences (<= 4 words) can be merged together (up to 2 sentences per cue).
-// 3. Absolute protection against single-word or orphan lines.
+// Convert Deepgram output into precision segments:
+// 1. Group words by grammatical boundaries, speaker changes, and acoustic silence gaps.
+// 2. Strict protection against merging across pauses > 0.45s or across different speakers.
+// 3. Acoustic lead-in padding (0.08s) and lead-out padding (0.15s) so spoken words are never truncated.
 function formatDeepgramToSegments(data: any): DeepgramSegmentData[] {
   const alt = data?.results?.channels?.[0]?.alternatives?.[0];
   let allWords: any[] = Array.isArray(alt?.words) ? alt.words : [];
@@ -92,13 +92,12 @@ function formatDeepgramToSegments(data: any): DeepgramSegmentData[] {
   }
 
   if (allWords.length === 0) {
-    // If no word timings, fallback to transcripts
     const rawUtterances = data?.results?.utterances;
     if (Array.isArray(rawUtterances) && rawUtterances.length > 0) {
       return rawUtterances.map((u: any, idx: number) => {
         const text = (u.transcript || '').trim();
-        const start = Math.round((u.start || 0) * 100) / 100;
-        const end = Math.round(Math.max(u.end || 0, start + 0.6) * 100) / 100;
+        const start = Math.max(0, Math.round(((u.start || 0) - 0.08) * 100) / 100);
+        const end = Math.round((Math.max(u.end || 0, start + 0.6) + 0.15) * 100) / 100;
         return {
           id: `seg-${idx + 1}`,
           index: idx,
@@ -107,21 +106,28 @@ function formatDeepgramToSegments(data: any): DeepgramSegmentData[] {
           text,
           cleanText: text.replace(/[^\w\s']/gi, '').toLowerCase(),
           words: text.split(/\s+/).filter(Boolean),
+          speaker: u.speaker,
         };
       });
     }
     return [];
   }
 
-  // Phase 1: Group all words into complete grammatical sentences
+  // Phase 1: Group words into natural sentence units (split on terminal punctuation, speaker changes, or silence > 0.7s)
   const rawSentences: any[][] = [];
   let currSent: any[] = [];
 
-  for (const w of allWords) {
+  for (let i = 0; i < allWords.length; i++) {
+    const w = allWords[i];
     currSent.push(w);
+
     const pw = w.punctuated_word || w.word || '';
     const isTerminal = /[.?!]$/.test(pw);
-    if (isTerminal) {
+    const nextW = allWords[i + 1];
+    const pauseToNext = nextW ? Math.max(0, nextW.start - w.end) : 0;
+    const speakerChanged = nextW && w.speaker !== undefined && nextW.speaker !== undefined && w.speaker !== nextW.speaker;
+
+    if (isTerminal || pauseToNext >= 0.7 || (speakerChanged && pauseToNext >= 0.35)) {
       rawSentences.push(currSent);
       currSent = [];
     }
@@ -130,19 +136,20 @@ function formatDeepgramToSegments(data: any): DeepgramSegmentData[] {
     rawSentences.push(currSent);
   }
 
-  // Phase 2: Merge short sentences ("а если предложения короткие то можно два вставить")
+  // Phase 2: Merge short consecutive sentences ONLY if same speaker and negligible silence (< 0.45s)
   const mergedSentences: any[][] = [];
   let i = 0;
   while (i < rawSentences.length) {
     let s = rawSentences[i];
     while (i + 1 < rawSentences.length) {
       const next = rawSentences[i + 1];
+      const pause = Math.max(0, next[0].start - s[s.length - 1].end);
+      const sameSpeaker = s[0]?.speaker === undefined || next[0]?.speaker === undefined || s[0]?.speaker === next[0]?.speaker;
       const combinedLen = s.length + next.length;
       const combinedDuration = next[next.length - 1].end - s[0].start;
-      const sameSpeaker = s[0]?.speaker === undefined || next[0]?.speaker === undefined || s[0]?.speaker === next[0]?.speaker;
 
-      // Merge if either sentence is short (<= 4 words) and combined fits within 11 words and 5.5s
-      if (sameSpeaker && (s.length <= 4 || next.length <= 4) && combinedLen <= 11 && combinedDuration <= 5.5) {
+      // Only merge if pause is under 0.45s, same speaker, and stays concise (<= 9 words, <= 4.2s)
+      if (sameSpeaker && pause < 0.45 && (s.length <= 3 || next.length <= 3) && combinedLen <= 9 && combinedDuration <= 4.2) {
         s = [...s, ...next];
         i++;
       } else {
@@ -153,29 +160,33 @@ function formatDeepgramToSegments(data: any): DeepgramSegmentData[] {
     i++;
   }
 
-  // Phase 3: Split long sentences in half ("предложение или в одном блоке ввода или режется напополам")
+  // Phase 3: Split long sentences in half
   const finalCues: any[][] = [];
   for (const s of mergedSentences) {
-    const splitCues = splitSentenceInHalf(s, 11, 5.5);
+    const splitCues = splitSentenceInHalf(s, 10, 4.8);
     finalCues.push(...splitCues);
   }
 
-  // Phase 4: Anti-orphan safety net (never leave 1 or 2 words on a new line!)
+  // Phase 4: Anti-orphan safety net
   const cleanedCues: any[][] = [];
   for (let c = 0; c < finalCues.length; c++) {
     const cue = finalCues[c];
-    if (cue.length <= 2 && cleanedCues.length > 0) {
+    if (cue.length <= 1 && cleanedCues.length > 0) {
       cleanedCues[cleanedCues.length - 1] = [...cleanedCues[cleanedCues.length - 1], ...cue];
     } else {
       cleanedCues.push(cue);
     }
   }
 
-  // Phase 5: Map into DeepgramSegmentData
+  // Phase 5: Map into DeepgramSegmentData with lead-in and lead-out acoustic padding
   return cleanedCues.map((cue, idx) => {
     const text = cue.map(w => w.punctuated_word || w.word).join(' ').trim();
-    const start = Math.round(cue[0].start * 100) / 100;
-    const end = Math.round(Math.max(cue[cue.length - 1].end, start + 0.6) * 100) / 100;
+    const rawStart = cue[0].start;
+    const rawEnd = cue[cue.length - 1].end;
+
+    const start = Math.max(0, Math.round((rawStart - 0.08) * 100) / 100);
+    const end = Math.round(Math.max(rawEnd + 0.15, start + 0.5) * 100) / 100;
+
     return {
       id: `seg-${idx + 1}`,
       index: idx,
