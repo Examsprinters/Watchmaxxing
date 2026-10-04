@@ -2,6 +2,7 @@ import express from 'express';
 import dotenv from 'dotenv';
 import { createServer as createViteServer } from 'vite';
 import { spawn } from 'child_process';
+import { Readable } from 'stream';
 import path from 'path';
 import fs from 'fs';
 import os from 'os';
@@ -431,87 +432,154 @@ async function startServer() {
       fs.mkdirSync(cacheDir, { recursive: true });
     }
     const wavPath = path.join(cacheDir, `${videoId}.wav`);
+    const mp3Path = path.join(cacheDir, `${videoId}.mp3`);
 
-    // Return cached WAV if exists
+    // Return cached WAV or MP3 if exists (avoids extra RapidAPI calls)
     if (fs.existsSync(wavPath) && fs.statSync(wavPath).size > 1000) {
       res.setHeader('Content-Type', 'audio/wav');
+      res.setHeader('Access-Control-Allow-Origin', '*');
       return res.sendFile(wavPath);
+    }
+    if (fs.existsSync(mp3Path) && fs.statSync(mp3Path).size > 1000) {
+      res.setHeader('Content-Type', 'audio/mpeg');
+      res.setHeader('Access-Control-Allow-Origin', '*');
+      return res.sendFile(mp3Path);
     }
 
     const url = `https://www.youtube.com/watch?v=${videoId}`;
 
-    // Pipeline 1: RapidAPI YouTube MP3 converter with polling loop (uses server environment RAPIDAPI_KEY)
+    // Pipeline 1: RapidAPI YouTube MP3 (Primary: youtube-mp310 at 4x lower cost; Fallback: youtube-mp36)
+    // Protected by Monthly Quota Safety Guard to prevent any overage charges
     const RAPID_KEY = process.env.RAPIDAPI_KEY;
-    if (RAPID_KEY) {
+    const RAPIDAPI_MONTHLY_LIMIT = 290000; // Target plan: 300,000 req/mo. Safety cutoff at 290,000.
+    const quotaFile = path.join(os.tmpdir(), 'rapidapi_quota.json');
+
+    const canUseRapidApi = (): boolean => {
       try {
-        const RAPID_HOST = 'youtube-mp36.p.rapidapi.com';
+        const currentMonth = new Date().toISOString().slice(0, 7);
+        if (fs.existsSync(quotaFile)) {
+          const quotaData = JSON.parse(fs.readFileSync(quotaFile, 'utf-8'));
+          if (quotaData.month === currentMonth && quotaData.count >= RAPIDAPI_MONTHLY_LIMIT) {
+            console.warn(`[RapidAPI Quota Guard] Monthly limit reached (${quotaData.count}/${RAPIDAPI_MONTHLY_LIMIT}). Skipping to prevent overage.`);
+            return false;
+          }
+        }
+      } catch {}
+      return true;
+    };
+
+    const recordRapidApiCall = (): void => {
+      try {
+        const currentMonth = new Date().toISOString().slice(0, 7);
+        let count = 0;
+        if (fs.existsSync(quotaFile)) {
+          const quotaData = JSON.parse(fs.readFileSync(quotaFile, 'utf-8'));
+          if (quotaData.month === currentMonth) {
+            count = Number(quotaData.count) || 0;
+          }
+        }
+        count++;
+        fs.writeFileSync(quotaFile, JSON.stringify({ month: currentMonth, count, lastUpdated: new Date().toISOString() }), 'utf-8');
+      } catch {}
+    };
+
+    if (RAPID_KEY && canUseRapidApi()) {
+      try {
         let audioDownloadUrl: string | null = null;
 
-        // RapidAPI conversion often returns status "processing" initially; poll up to 12 times (7 seconds)
-        for (let attempt = 0; attempt < 12; attempt++) {
-          try {
-            const rapidRes = await fetch(`https://${RAPID_HOST}/dl?id=${videoId}`, {
-              headers: {
-                'accept': 'application/json',
-                'x-rapidapi-key': RAPID_KEY,
-                'x-rapidapi-host': RAPID_HOST,
-                'x-rapidapi-ua': 'RapidAPI-Playground',
-              },
-              signal: AbortSignal.timeout(5000),
-            });
+        // Method 1: New high-speed youtube-mp310 API (direct downloadUrl, ~75% cheaper)
+        try {
+          recordRapidApiCall();
+          const rapidRes = await fetch(`https://youtube-mp310.p.rapidapi.com/download/mp3?url=${encodeURIComponent(url)}`, {
+            headers: {
+              'x-rapidapi-host': 'youtube-mp310.p.rapidapi.com',
+              'x-rapidapi-key': RAPID_KEY,
+            },
+            signal: AbortSignal.timeout(6000), // 6s fast timeout for metadata
+          });
 
-            if (rapidRes.ok) {
-              const rapidData = (await rapidRes.json()) as any;
-              if (rapidData && (rapidData.status === 'ok' || rapidData.link) && rapidData.link) {
-                audioDownloadUrl = rapidData.link;
-                break;
-              }
+          if (rapidRes.ok) {
+            const rapidData = (await rapidRes.json()) as any;
+            if (rapidData && (rapidData.downloadUrl || rapidData.url || rapidData.link)) {
+              audioDownloadUrl = rapidData.downloadUrl || rapidData.url || rapidData.link;
             }
-          } catch (e: any) {
-            console.warn(`RapidAPI attempt ${attempt + 1} warning:`, e?.message);
           }
-          await new Promise(r => setTimeout(r, 600));
+        } catch (mp310Err: any) {
+          console.warn('youtube-mp310 request error:', mp310Err?.message);
+        }
+
+        // Method 2 (Fallback): Legacy youtube-mp36 polling if youtube-mp310 did not respond
+        if (!audioDownloadUrl && canUseRapidApi()) {
+          const RAPID_HOST = 'youtube-mp36.p.rapidapi.com';
+          for (let attempt = 0; attempt < 8; attempt++) {
+            try {
+              recordRapidApiCall();
+              const rapidRes = await fetch(`https://${RAPID_HOST}/dl?id=${videoId}`, {
+                headers: {
+                  'accept': 'application/json',
+                  'x-rapidapi-key': RAPID_KEY,
+                  'x-rapidapi-host': RAPID_HOST,
+                  'x-rapidapi-ua': 'RapidAPI-Playground',
+                },
+                signal: AbortSignal.timeout(4000),
+              });
+
+              if (rapidRes.ok) {
+                const rapidData = (await rapidRes.json()) as any;
+                if (rapidData && (rapidData.status === 'ok' || rapidData.link) && rapidData.link) {
+                  audioDownloadUrl = rapidData.link;
+                  break;
+                }
+              }
+            } catch (e: any) {
+              console.warn(`RapidAPI attempt ${attempt + 1} warning:`, e?.message);
+            }
+            await new Promise(r => setTimeout(r, 500));
+          }
         }
 
         if (audioDownloadUrl) {
-          const audioFetch = await fetch(audioDownloadUrl);
-          if (audioFetch.ok) {
-            const mp3Buffer = Buffer.from(await audioFetch.arrayBuffer());
-            
-            // Try converting to 16kHz WAV via ffmpeg if available
-            try {
-              await new Promise<void>((resolve, reject) => {
-                const ffmpeg = spawn('ffmpeg', [
-                  '-y',
-                  '-i', 'pipe:0',
-                  '-vn',
-                  '-ac', '1',
-                  '-ar', '16000',
-                  '-f', 'wav',
-                  wavPath,
-                ]);
-                ffmpeg.stdin.end(mp3Buffer);
-                ffmpeg.on('close', (code) => {
-                  if (code === 0 && fs.existsSync(wavPath) && fs.statSync(wavPath).size > 1000) {
-                    resolve();
-                  } else {
-                    reject(new Error(`ffmpeg conversion exit code ${code}`));
+          try {
+            // Stream directly to client with zero-buffer latency + parallel disk cache
+            const audioFetch = await fetch(audioDownloadUrl, {
+              headers: {
+                'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36',
+              },
+              signal: AbortSignal.timeout(60000),
+            });
+
+            if (audioFetch.ok && audioFetch.body) {
+              res.setHeader('Content-Type', 'audio/mpeg');
+              res.setHeader('Access-Control-Allow-Origin', '*');
+              res.setHeader('Cache-Control', 'public, max-age=86400');
+
+              const nodeStream = Readable.fromWeb(audioFetch.body as any);
+              const tempMp3Path = path.join(cacheDir, `${videoId}.tmp.mp3`);
+              const fileStream = fs.createWriteStream(tempMp3Path);
+
+              nodeStream.pipe(res);
+              nodeStream.pipe(fileStream);
+
+              fileStream.on('finish', () => {
+                try {
+                  if (fs.existsSync(tempMp3Path) && fs.statSync(tempMp3Path).size > 1000) {
+                    fs.renameSync(tempMp3Path, mp3Path);
                   }
-                });
-                ffmpeg.on('error', reject);
+                } catch {}
               });
 
-              if (fs.existsSync(wavPath) && fs.statSync(wavPath).size > 1000) {
-                res.setHeader('Content-Type', 'audio/wav');
-                return res.sendFile(wavPath);
-              }
-            } catch (ffmpegErr) {
-              console.warn('ffmpeg unavailable, returning raw MP3 buffer directly:', ffmpegErr);
-            }
+              fileStream.on('error', (e) => {
+                console.warn('Cache write stream warning:', e?.message);
+              });
 
-            // Fallback: Return raw MP3 audio buffer (browser Whisper decodes MP3 natively)
-            res.setHeader('Content-Type', 'audio/mpeg');
-            return res.send(mp3Buffer);
+              return;
+            }
+          } catch (audioFetchErr: any) {
+            console.warn('Audio buffer fetch error, redirecting to stream link:', audioFetchErr?.message);
+            if (!res.headersSent) {
+              res.setHeader('Access-Control-Allow-Origin', '*');
+              return res.redirect(302, audioDownloadUrl);
+            }
           }
         }
       } catch (rapidErr: any) {
@@ -1030,21 +1098,30 @@ async function startServer() {
       if (!audioBuffer && videoId) {
         const cacheDir = path.join(os.tmpdir(), 'yt_audio_cache');
         const wavPath = path.join(cacheDir, `${videoId}.wav`);
+        const mp3Path = path.join(cacheDir, `${videoId}.mp3`);
         if (fs.existsSync(wavPath) && fs.statSync(wavPath).size > 1000) {
           audioBuffer = fs.readFileSync(wavPath);
           contentType = 'audio/wav';
+        } else if (fs.existsSync(mp3Path) && fs.statSync(mp3Path).size > 1000) {
+          audioBuffer = fs.readFileSync(mp3Path);
+          contentType = 'audio/mpeg';
         } else {
-          // Trigger audio extraction for YouTube
+          // Trigger audio extraction for YouTube with 90s timeout for longer videos
           try {
-            const ytAudioRes = await fetch(`http://localhost:${PORT}/api/youtube/audio?id=${videoId}`);
+            const ytAudioRes = await fetch(`http://localhost:${PORT}/api/youtube/audio?id=${videoId}`, {
+              signal: AbortSignal.timeout(90000),
+            });
             if (ytAudioRes.ok) {
               const arrayBuf = await ytAudioRes.arrayBuffer();
               if (arrayBuf.byteLength > 1000) {
                 audioBuffer = Buffer.from(arrayBuf);
-                contentType = 'audio/wav';
+                const respType = ytAudioRes.headers.get('content-type');
+                contentType = respType && respType.startsWith('audio/') ? respType : 'audio/mpeg';
               }
             }
-          } catch {}
+          } catch (fetchErr: any) {
+            console.warn('Deepgram YouTube extraction warning:', fetchErr?.message);
+          }
         }
       }
 

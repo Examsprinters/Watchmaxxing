@@ -336,14 +336,32 @@ export const AddYouTubeModal: React.FC<AddYouTubeModalProps> = ({
       setStatusMessage('Распознавание речи...');
 
       let dgRes: Response;
-      if (audioBlob && audioBlob.size > 1000) {
-        dgRes = await fetch(`/api/deepgram/transcribe?videoId=${videoId}&url=${encodeURIComponent(url)}`, {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'audio/wav',
-          },
-          body: audioBlob,
-        });
+      const MAX_VERCEL_BODY = 4 * 1024 * 1024; // 4MB safe threshold for Vercel serverless body
+
+      if (audioBlob && audioBlob.size > 1000 && audioBlob.size < MAX_VERCEL_BODY) {
+        try {
+          dgRes = await fetch(`/api/deepgram/transcribe?videoId=${videoId}&url=${encodeURIComponent(url)}`, {
+            method: 'POST',
+            headers: {
+              'Content-Type': audioBlob.type || 'audio/mpeg',
+            },
+            body: audioBlob,
+          });
+          // If Vercel returned 413 Payload Too Large, retry via server-side URL resolution
+          if (dgRes.status === 413) {
+            dgRes = await fetch(`/api/deepgram/transcribe`, {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ videoId, url }),
+            });
+          }
+        } catch {
+          dgRes = await fetch(`/api/deepgram/transcribe`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ videoId, url }),
+          });
+        }
       } else {
         dgRes = await fetch(`/api/deepgram/transcribe`, {
           method: 'POST',
