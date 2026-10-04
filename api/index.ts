@@ -294,7 +294,8 @@ app.all('/api/youtube/audio', async (req, res) => {
     return res.status(400).json({ error: 'Неверный идентификатор или ссылка YouTube видео' });
   }
 
-  const RAPID_KEY = process.env.RAPIDAPI_KEY;
+  const RAPID_KEY = (process.env.RAPIDAPI_KEY || '').trim().replace(/^["']|["']$/g, '');
+
   if (RAPID_KEY) {
     try {
       let audioDownloadUrl: string | null = null;
@@ -658,7 +659,7 @@ app.all(['/api/youtube/transcribe', '/api/youtube/transcript'], async (req, res)
 
 // 4. Deepgram AI Speech-to-Text Endpoint (Nova-3 model, ultra-fast transcription)
 app.post('/api/deepgram/transcribe', async (req, res) => {
-  const apiKey = process.env.DEEPGRAM_API_KEY;
+  const apiKey = (process.env.DEEPGRAM_API_KEY || '').trim().replace(/^["']|["']$/g, '');
   if (!apiKey) {
     return res.status(500).json({
       error: 'DEEPGRAM_API_KEY не настроен в переменных окружения на Vercel (Project Settings -> Environment Variables).'
@@ -694,7 +695,7 @@ app.post('/api/deepgram/transcribe', async (req, res) => {
 
     // If no buffer and no direct audioUrl, but videoId is present: extract audio link via RapidAPI
     if (!audioBuffer && !targetAudioUrl && videoId) {
-      const RAPID_KEY = process.env.RAPIDAPI_KEY;
+      const RAPID_KEY = (process.env.RAPIDAPI_KEY || '').trim().replace(/^["']|["']$/g, '');
       if (RAPID_KEY) {
         try {
           const ytUrl = `https://www.youtube.com/watch?v=${videoId}`;
@@ -706,6 +707,7 @@ app.post('/api/deepgram/transcribe', async (req, res) => {
             },
             signal: AbortSignal.timeout(10000),
           });
+
           if (rapidRes.ok) {
             const rapidData = (await rapidRes.json()) as any;
             targetAudioUrl = rapidData?.downloadUrl || rapidData?.url || rapidData?.link || null;
