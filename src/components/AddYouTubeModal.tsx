@@ -314,63 +314,18 @@ export const AddYouTubeModal: React.FC<AddYouTubeModalProps> = ({
     try {
       if (isCancelledRef.current) return;
 
-      // Download Audio Stream
-      let audioBlob: Blob | null = null;
-      try {
-        const audioRes = await fetch(`/api/youtube/audio?id=${videoId}&url=${encodeURIComponent(url)}`);
-        if (audioRes.ok) {
-          const resBlob = await audioRes.blob();
-          if (resBlob.size > 1000) {
-            audioBlob = resBlob;
-          }
-        }
-      } catch (err) {
-        console.warn('Audio fetch warning:', err);
-      }
-
-      if (isCancelledRef.current) return;
-
-      // Fast recognition
+      // Fast server-side speech recognition via Deepgram Nova-3
       setProcessStage('processing');
-      setProgressPercent(60);
-      setStatusMessage('Распознавание речи...');
+      setProgressPercent(40);
+      setStatusMessage('Распознавание речи через Deepgram AI...');
 
-      let dgRes: Response;
-      const MAX_VERCEL_BODY = 4 * 1024 * 1024; // 4MB safe threshold for Vercel serverless body
-
-      if (audioBlob && audioBlob.size > 1000 && audioBlob.size < MAX_VERCEL_BODY) {
-        try {
-          dgRes = await fetch(`/api/deepgram/transcribe?videoId=${videoId}&url=${encodeURIComponent(url)}`, {
-            method: 'POST',
-            headers: {
-              'Content-Type': audioBlob.type || 'audio/mpeg',
-            },
-            body: audioBlob,
-          });
-          // If Vercel returned 413 Payload Too Large, retry via server-side URL resolution
-          if (dgRes.status === 413) {
-            dgRes = await fetch(`/api/deepgram/transcribe`, {
-              method: 'POST',
-              headers: { 'Content-Type': 'application/json' },
-              body: JSON.stringify({ videoId, url }),
-            });
-          }
-        } catch {
-          dgRes = await fetch(`/api/deepgram/transcribe`, {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ videoId, url }),
-          });
-        }
-      } else {
-        dgRes = await fetch(`/api/deepgram/transcribe`, {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-          },
-          body: JSON.stringify({ videoId, url }),
-        });
-      }
+      const dgRes = await fetch(`/api/deepgram/transcribe`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({ videoId, url }),
+      });
 
       if (smoothProgressTimerRef.current) clearInterval(smoothProgressTimerRef.current);
 
