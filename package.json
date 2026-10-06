@@ -14,7 +14,6 @@
   "dependencies": {
     "@distube/ytdl-core": "^4.16.12",
     "@google/genai": "^2.4.0",
-    "@jerrycoder/instagram-api": "^2.5.9",
     "@tailwindcss/vite": "^4.3.3",
     "@vitejs/plugin-react": "^6.1.1",
     "browser-whisper": "^1.1.0",
@@ -24,7 +23,6 @@
     "lucide-react": "^0.546.0",
     "lz-string": "^1.5.0",
     "motion": "^12.23.24",
-    "rahad-all-downloader-v2": "^2.2.1",
     "react": "^19.0.1",
     "react-dom": "^19.0.1",
     "vite": "^8.3.0",

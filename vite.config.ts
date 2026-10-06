@@ -16,12 +16,6 @@ export default defineConfig(() => {
       hmr: process.env.DISABLE_HMR !== 'true',
       watch: process.env.DISABLE_HMR === 'true' ? null : {},
       proxy: {
-        '/api/omdb': {
-          target: 'https://www.omdbapi.com',
-          changeOrigin: true,
-          rewrite: (path) => path.replace(/^\/api\/omdb/, ''),
-          secure: false,
-        },
         '/api/imdb-suggest': {
           target: 'https://v3.sg.media-imdb.com',
           changeOrigin: true,

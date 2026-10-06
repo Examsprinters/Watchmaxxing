@@ -24,42 +24,25 @@ function stripHtml(s: string | undefined): string | undefined {
 }
 
 /**
- * Built-in pool of safe, free OMDb keys with automatic failover.
- * These keys are non-billing (free quota), so they cannot accrue costs or lose money.
- */
-const OMDB_KEY_POOL = ['404781c5', 'trilogy', 'e0620bd4'];
-let currentKeyIndex = 0;
-
-/**
  * In-memory search & detail cache to minimize network calls and provide instantaneous results
  */
 const searchCache = new Map<string, SearchResultItem[]>();
 const detailsCache = new Map<string, any>();
 
 /**
- * Fetch from OMDb with key rotation and fallback
+ * Fetch from OMDb via backend proxy (/api/omdb)
  */
 async function fetchOmdb(params: Record<string, string>): Promise<any | null> {
   const queryBase = new URLSearchParams(params).toString();
 
-  for (let attempt = 0; attempt < OMDB_KEY_POOL.length; attempt++) {
-    const key = OMDB_KEY_POOL[(currentKeyIndex + attempt) % OMDB_KEY_POOL.length];
-    const url = `https://www.omdbapi.com/?${queryBase}&apikey=${key}`;
-
-    try {
-      const res = await fetch(url);
-      if (res.ok) {
-        const data = await res.json();
-        // If this key reached limit, switch to next key and continue
-        if (data.Response === 'False' && typeof data.Error === 'string' && data.Error.toLowerCase().includes('limit')) {
-          currentKeyIndex = (currentKeyIndex + 1) % OMDB_KEY_POOL.length;
-          continue;
-        }
-        return data;
-      }
-    } catch {
-      // try next key
+  try {
+    const res = await fetch(`/api/omdb?${queryBase}`);
+    if (res.ok) {
+      const data = await res.json();
+      return data;
     }
+  } catch {
+    // handled gracefully
   }
 
   return null;

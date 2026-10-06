@@ -14,7 +14,7 @@ import {
 } from 'lucide-react';
 import { Series, Lesson } from '../types/dictation';
 import { parseSRT, parseVTT, processCuesIntoDictationSegments } from '../utils/srtParser';
-import { fetchImdbMetadata, ImdbMetadata, extractImdbId, DEFAULT_OMDB_KEY } from '../utils/imdbService';
+import { fetchImdbMetadata, ImdbMetadata, extractImdbId } from '../utils/imdbService';
 
 interface AddSeriesModalProps {
   isOpen: boolean;
@@ -33,7 +33,6 @@ export const AddSeriesModal: React.FC<AddSeriesModalProps> = ({
   const [imdbUrl, setImdbUrl] = useState('');
   const [isLoadingImdb, setIsLoadingImdb] = useState(false);
   const [imdbData, setImdbData] = useState<ImdbMetadata | null>(null);
-  const [omdbApiKey] = useState(() => localStorage.getItem('dictalearn_omdb_key') || DEFAULT_OMDB_KEY);
 
   // Media Type: Series vs Movie
   const [mediaType, setMediaType] = useState<'series' | 'movie'>('series');
@@ -82,7 +81,7 @@ export const AddSeriesModal: React.FC<AddSeriesModalProps> = ({
     setError(null);
 
     try {
-      const meta = await fetchImdbMetadata(target, omdbApiKey.trim() || undefined);
+      const meta = await fetchImdbMetadata(target);
       setImdbData(meta);
 
       if (meta.title) setSeriesTitle(meta.title);

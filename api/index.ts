@@ -228,76 +228,56 @@ function parseYouTubeId(input: string): string | null {
   return match ? (match[1] || match[0]) : null;
 }
 
-// Helper to extract Instagram shortcode
-function parseInstagramShortcode(input: string): string | null {
-  if (!input) return null;
-  const match = input.match(/(?:instagram\.com|instagr\.am)\/(?:reel|reels|p|tv)\/([A-Za-z0-9_-]+)/i) ||
-                input.match(/instagram\.com\/share\/reel\/([A-Za-z0-9_-]+)/i);
-  return match ? match[1] : null;
-}
-
-// Instagram Info Endpoint for Vercel
-app.all('/api/instagram/info', async (req, res) => {
-  const rawUrl = (req.body?.url || req.query?.url || '') as string;
-  const shortcode = parseInstagramShortcode(rawUrl);
-  if (!shortcode) {
-    return res.status(400).json({ error: 'Неверная ссылка Instagram' });
+// OMDb Proxy Endpoint for Vercel Serverless (Secure Server-Side with process.env.OMDB_API_KEY)
+app.all('/api/omdb', async (req, res) => {
+  const apiKey = (process.env.OMDB_API_KEY || '').trim().replace(/^["']|["']$/g, '');
+  if (!apiKey) {
+    return res.status(500).json({
+      Response: 'False',
+      Error: 'OMDB_API_KEY is not configured on the server. Please set OMDB_API_KEY in environment variables.',
+    });
   }
 
   try {
-    const oembedRes = await fetch(`https://api.instagram.com/oembed/?url=${encodeURIComponent(rawUrl)}`, {
-      signal: AbortSignal.timeout(5000),
+    const params = new URLSearchParams();
+    const source = { ...req.query, ...req.body };
+    for (const [k, v] of Object.entries(source)) {
+      if (k.toLowerCase() !== 'apikey' && v !== undefined && v !== null && v !== '') {
+        params.set(k, String(v));
+      }
+    }
+    params.set('apikey', apiKey);
+
+    const omdbRes = await fetch(`https://www.omdbapi.com/?${params.toString()}`, {
+      headers: {
+        'Accept': 'application/json',
+      },
+      signal: AbortSignal.timeout(10000),
     });
-    if (oembedRes.ok) {
-      const data = (await oembedRes.json()) as any;
-      return res.json({
-        success: true,
-        shortcode,
-        title: data.title || `Instagram Reel (${shortcode})`,
-        author: data.author_name || 'Instagram Creator',
-        thumbnail: data.thumbnail_url || '',
-        videoUrl: `/api/instagram/stream?id=${shortcode}`,
+
+    if (omdbRes.ok) {
+      const data = await omdbRes.json();
+      return res.json(data);
+    } else {
+      return res.status(omdbRes.status).json({
+        Response: 'False',
+        Error: `OMDb upstream error (${omdbRes.status})`,
       });
     }
-  } catch {}
-
-  return res.json({
-    success: true,
-    shortcode,
-    title: `Instagram Reel (${shortcode})`,
-    author: 'Instagram',
-    videoUrl: `/api/instagram/stream?id=${shortcode}`,
-  });
+  } catch (err: any) {
+    console.warn('OMDb server proxy error:', err?.message);
+    return res.status(500).json({
+      Response: 'False',
+      Error: 'Failed to communicate with OMDb API service.',
+    });
+  }
 });
 
-// 1. YouTube & Instagram Audio Stream Endpoint for Vercel Serverless
+// 1. YouTube Audio Stream Endpoint for Vercel Serverless
 app.all('/api/youtube/audio', async (req, res) => {
   const rawUrl = (req.body?.url || req.query?.url || '') as string;
   const rawId = (req.body?.videoId || req.body?.id || req.query?.id || req.query?.videoId || '') as string;
   const combined = `${rawUrl} ${rawId}`;
-
-  // Check Instagram
-  const igShortcode = parseInstagramShortcode(combined);
-  if (igShortcode) {
-    // In Serverless, try public Instagram video converter
-    try {
-      const igRes = await fetch(`https://api.vkrdown.com/web/app/instagram.php?vkr=${encodeURIComponent(rawUrl || `https://www.instagram.com/reel/${igShortcode}/`)}`, {
-        signal: AbortSignal.timeout(8000),
-      });
-      if (igRes.ok) {
-        const data = (await igRes.json()) as any;
-        const videoUrl = data?.data?.video || data?.data?.download;
-        if (videoUrl) {
-          const streamRes = await fetch(videoUrl);
-          if (streamRes.ok) {
-            const buf = Buffer.from(await streamRes.arrayBuffer());
-            res.setHeader('Content-Type', 'audio/wav');
-            return res.send(buf);
-          }
-        }
-      }
-    } catch {}
-  }
 
   const videoId = parseYouTubeId(combined);
 

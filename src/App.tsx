@@ -521,7 +521,7 @@ export default function App() {
     }
   }, [whisperTargetFile, handleOpenLocalVideoFiles, currentLesson]);
 
-  // Open YouTube or Instagram video (+ optional subtitle files or predefined segments)
+  // Open YouTube video (+ optional subtitle files or predefined segments)
   const handleOpenYouTubeVideo = useCallback(async (params: {
     url: string;
     title: string;
@@ -531,12 +531,9 @@ export default function App() {
     subtitleFile?: File;
     ruSubtitleFile?: File;
     addToCollection?: boolean;
-    isInstagram?: boolean;
   }) => {
     let segments: DictationSegment[] = [];
     let russianSegments: DictationSegment[] = [];
-
-    const isInstagram = Boolean(params.isInstagram || params.url.includes('instagram') || params.url.includes('/api/instagram/stream'));
 
     if (params.segments && Array.isArray(params.segments) && params.segments.length > 0) {
       const cues: SubtitleCue[] = params.segments.map((s, idx) => {
@@ -574,14 +571,14 @@ export default function App() {
       }
     }
 
-    // Check if series with this YouTube / Instagram video already exists
+    // Check if series with this YouTube video already exists
     const existingSeries = seriesList.find(s => 
-      s.episodes.some(e => e.youtubeId === params.videoId || (e as any).instagramId === params.videoId || (e.videoUrl && e.videoUrl.includes(params.videoId)))
+      s.episodes.some(e => e.youtubeId === params.videoId || (e.videoUrl && e.videoUrl.includes(params.videoId)))
     );
 
     if (existingSeries) {
       const existingLesson = existingSeries.episodes.find(e => 
-        e.youtubeId === params.videoId || (e as any).instagramId === params.videoId || (e.videoUrl && e.videoUrl.includes(params.videoId))
+        e.youtubeId === params.videoId || (e.videoUrl && e.videoUrl.includes(params.videoId))
       );
       if (existingLesson) {
         // Update segments if newly recognized
@@ -594,29 +591,26 @@ export default function App() {
       }
     }
 
-    const seriesId = isInstagram ? `series-ig-${Date.now()}` : `series-yt-${Date.now()}`;
-    const lessonId = isInstagram ? `lesson-ig-${Date.now()}` : `lesson-yt-${Date.now()}`;
-
-    const cleanTitle = isInstagram 
-      ? (params.title || `Instagram Reel (${params.videoId})`)
-      : cleanYouTubeTitle(params.title, params.videoId);
+    const seriesId = `series-yt-${Date.now()}`;
+    const lessonId = `lesson-yt-${Date.now()}`;
+    const cleanTitle = cleanYouTubeTitle(params.title, params.videoId);
 
     const newLesson: Lesson = {
       id: lessonId,
       title: cleanTitle,
-      speaker: isInstagram ? 'Instagram' : 'YouTube',
+      speaker: 'YouTube',
       difficulty: 'Intermediate',
       accent: 'International',
       category: 'Conversation',
       durationSeconds: segments.length > 0 ? Math.ceil(segments[segments.length - 1].endTime) : 0,
-      videoUrl: isInstagram ? `/api/instagram/stream?id=${params.videoId}` : params.url,
+      videoUrl: params.url,
       thumbnailUrl: params.thumbnail,
       description: cleanTitle,
       segments,
       russianSegments: russianSegments.length > 0 ? russianSegments : undefined,
-      isYouTube: !isInstagram,
-      isLocalVideo: isInstagram,
-      youtubeId: isInstagram ? undefined : params.videoId,
+      isYouTube: true,
+      isLocalVideo: false,
+      youtubeId: params.videoId,
       seriesId,
       seriesTitle: cleanTitle,
       seasonNumber: 1,
@@ -627,17 +621,17 @@ export default function App() {
       const newSeries: Series = {
         id: seriesId,
         title: cleanTitle,
-        originalTitle: isInstagram ? 'Instagram Reel' : 'youtube video',
-        creator: isInstagram ? 'Instagram' : 'YouTube',
+        originalTitle: 'youtube video',
+        creator: 'YouTube',
         description: '',
-        posterBadge: isInstagram ? 'Instagram Reel' : 'youtube video',
+        posterBadge: 'youtube video',
         posterUrl: params.thumbnail || 'https://images.unsplash.com/photo-1611162617213-7d7a39e9b1d7?w=800&auto=format&fit=crop&q=80',
-        category: isInstagram ? 'Instagram' : 'youtube video',
+        category: 'youtube video',
         genres: [],
         year: new Date().getFullYear(),
         rating: '—',
-        country: isInstagram ? 'Instagram' : 'YouTube',
-        status: isInstagram ? 'Instagram Reel' : 'youtube video',
+        country: 'YouTube',
+        status: 'youtube video',
         accent: 'International',
         level: '',
         totalEpisodes: 1,

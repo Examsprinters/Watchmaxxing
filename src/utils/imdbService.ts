@@ -32,8 +32,6 @@ export function getSafePosterUrl(url: string | undefined): string {
   return url;
 }
 
-export const DEFAULT_OMDB_KEY = '404781c5';
-
 /**
  * Extracts IMDb ID (e.g. tt10986410, tt0903747, tt3896198) from any IMDb URL, text, or OMDb query
  */
@@ -43,12 +41,11 @@ export function extractImdbId(input: string): string | null {
 }
 
 /**
- * Helper to query OMDb API with proxy support + direct HTTPS fallback
+ * Helper to query OMDb API securely via server proxy (/api/omdb)
  */
 async function queryOmdb(params: Record<string, string>): Promise<any | null> {
   const query = new URLSearchParams(params).toString();
 
-  // 1. Try local server proxy first (avoids browser adblockers and CORS issues)
   try {
     const res = await fetch(`/api/omdb?${query}`);
     if (res.ok) {
@@ -58,40 +55,26 @@ async function queryOmdb(params: Record<string, string>): Promise<any | null> {
       }
     }
   } catch {
-    // try direct
-  }
-
-  // 2. Direct HTTPS query fallback
-  try {
-    const res = await fetch(`https://www.omdbapi.com/?${query}`);
-    if (res.ok) {
-      const data = await res.json();
-      if (data && data.Response === 'True') {
-        return data;
-      }
-    }
-  } catch {
-    // fallback
+    // handled gracefully
   }
 
   return null;
 }
 
 /**
- * Fetches show/movie metadata and poster from OMDB API (www.omdbapi.com) with TVMaze fallback
+ * Fetches show/movie metadata and poster from OMDB API via backend proxy with TVMaze fallback
  */
-export async function fetchImdbMetadata(input: string, userApiKey?: string): Promise<ImdbMetadata> {
+export async function fetchImdbMetadata(input: string): Promise<ImdbMetadata> {
   const trimmed = input.trim();
   if (!trimmed) {
     throw new Error('Введите ссылку на IMDb или ID');
   }
 
   const imdbId = extractImdbId(trimmed);
-  const apiKey = (userApiKey || localStorage.getItem('dictalearn_omdb_key') || DEFAULT_OMDB_KEY).trim();
 
-  // 1. PRIMARY: Fetch from OMDb API (www.omdbapi.com) by IMDb ID
+  // 1. PRIMARY: Fetch from OMDb API via server proxy by IMDb ID
   if (imdbId) {
-    const data = await queryOmdb({ i: imdbId, plot: 'full', apikey: apiKey });
+    const data = await queryOmdb({ i: imdbId, plot: 'full' });
     if (data && data.Title) {
       const rawYear = data.Year ? parseInt(data.Year.replace(/[^0-9]/g, '').slice(0, 4), 10) : undefined;
       const rawPoster = data.Poster && data.Poster !== 'N/A' ? data.Poster : undefined;
@@ -145,10 +128,10 @@ export async function fetchImdbMetadata(input: string, userApiKey?: string): Pro
     }
   }
 
-  // 3. FALLBACK B: Search by title via OMDb
+  // 3. FALLBACK B: Search by title via OMDb proxy
   const titleQuery = (imdbId ? '' : trimmed.replace(/https?:\/\/[^\s]+/g, '').trim()) || trimmed;
   if (titleQuery) {
-    const data = await queryOmdb({ t: titleQuery, apikey: apiKey });
+    const data = await queryOmdb({ t: titleQuery });
     if (data && data.Title) {
       const rawYear = data.Year ? parseInt(data.Year.replace(/[^0-9]/g, '').slice(0, 4), 10) : undefined;
       const rawPoster = data.Poster && data.Poster !== 'N/A' ? data.Poster : undefined;

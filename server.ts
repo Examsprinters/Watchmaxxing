@@ -210,150 +210,6 @@ function formatDeepgramToSegments(data: any): DeepgramSegmentData[] {
   });
 }
 
-// Helper to extract Instagram Shortcode (Reels / Posts / TV)
-function parseInstagramShortcode(input: string): string | null {
-  if (!input) return null;
-  const match = input.match(/(?:instagram\.com|instagr\.am)\/(?:reel|reels|p|tv)\/([A-Za-z0-9_-]+)/i) ||
-                input.match(/instagram\.com\/share\/reel\/([A-Za-z0-9_-]+)/i);
-  return match ? match[1] : null;
-}
-
-// Download Instagram Video & Extract 16kHz WAV Audio
-async function downloadInstagramMedia(rawUrl: string, shortcode: string): Promise<{ mp4Path?: string; wavPath?: string; title?: string; author?: string; thumbnail?: string } | null> {
-  const cacheDir = path.join(os.tmpdir(), 'ig_media_cache');
-  if (!fs.existsSync(cacheDir)) {
-    fs.mkdirSync(cacheDir, { recursive: true });
-  }
-
-  const mp4Path = path.join(cacheDir, `${shortcode}.mp4`);
-  const wavPath = path.join(cacheDir, `${shortcode}.wav`);
-
-  if (fs.existsSync(wavPath) && fs.statSync(wavPath).size > 1000) {
-    return { mp4Path, wavPath, title: `Instagram Reel (${shortcode})` };
-  }
-
-  const targetUrl = rawUrl.startsWith('http') ? rawUrl : `https://www.instagram.com/reel/${shortcode}/`;
-
-  // Strategy 1: Public Instagram Video Download Proxies
-  let videoBuffer: Buffer | null = null;
-  let videoDownloadUrl: string | null = null;
-  let detectedTitle = `Instagram Reel (${shortcode})`;
-  let detectedAuthor = 'Instagram';
-  let detectedThumb = '';
-
-  const downloaders = [
-    async () => {
-      // InDown / SaveClip public proxy
-      const res = await fetch(`https://api.vkrdown.com/web/app/instagram.php?vkr=${encodeURIComponent(targetUrl)}`, {
-        signal: AbortSignal.timeout(8000),
-      });
-      if (res.ok) {
-        const data = (await res.json()) as any;
-        if (data?.data?.video || data?.data?.download) {
-          return data.data.video || data.data.download;
-        }
-      }
-      return null;
-    },
-    async () => {
-      // RapidAPI Instagram Downloader if key available
-      const RAPID_KEY = process.env.RAPIDAPI_KEY;
-      if (!RAPID_KEY) return null;
-      const res = await fetch(`https://instagram-downloader-download-instagram-videos-stories1.p.rapidapi.com/get-info?url=${encodeURIComponent(targetUrl)}`, {
-        headers: {
-          'x-rapidapi-key': RAPID_KEY,
-          'x-rapidapi-host': 'instagram-downloader-download-instagram-videos-stories1.p.rapidapi.com',
-        },
-        signal: AbortSignal.timeout(8000),
-      });
-      if (res.ok) {
-        const data = (await res.json()) as any;
-        if (data?.media || data?.url || data?.download_url) {
-          return data.media || data.url || data.download_url;
-        }
-      }
-      return null;
-    },
-    async () => {
-      // Direct Instagram OpenGraph Scraping
-      const res = await fetch(targetUrl, {
-        headers: {
-          'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36',
-          'Accept': 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
-        },
-        signal: AbortSignal.timeout(6000),
-      });
-      if (res.ok) {
-        const html = await res.text();
-        const ogVideo = html.match(/<meta\s+property="og:video(?::secure_url)?"\s+content="([^"]+)"/i) ||
-                        html.match(/video_url":"([^"]+)"/) ||
-                        html.match(/"contentUrl":"([^"]+)"/);
-        if (ogVideo) {
-          return ogVideo[1].replace(/\\u0026/g, '&').replace(/\\/g, '');
-        }
-      }
-      return null;
-    }
-  ];
-
-  for (const dl of downloaders) {
-    try {
-      const link = await dl();
-      if (link && typeof link === 'string' && link.startsWith('http')) {
-        videoDownloadUrl = link;
-        break;
-      }
-    } catch {}
-  }
-
-  if (videoDownloadUrl) {
-    try {
-      const vidRes = await fetch(videoDownloadUrl, { signal: AbortSignal.timeout(20000) });
-      if (vidRes.ok) {
-        videoBuffer = Buffer.from(await vidRes.arrayBuffer());
-      }
-    } catch (e: any) {
-      console.warn('Instagram video buffer download error:', e?.message);
-    }
-  }
-
-  // If downloaded, write MP4 and convert to 16kHz WAV
-  if (videoBuffer && videoBuffer.length > 5000) {
-    fs.writeFileSync(mp4Path, videoBuffer);
-
-    try {
-      await new Promise<void>((resolve, reject) => {
-        const ffmpeg = spawn('ffmpeg', [
-          '-y',
-          '-i', mp4Path,
-          '-vn',
-          '-ac', '1',
-          '-ar', '16000',
-          '-f', 'wav',
-          wavPath,
-        ]);
-        ffmpeg.on('close', (code) => {
-          if (code === 0) resolve();
-          else reject(new Error(`ffmpeg exited with code ${code}`));
-        });
-        ffmpeg.on('error', (err) => reject(err));
-      });
-
-      return {
-        mp4Path,
-        wavPath,
-        title: detectedTitle,
-        author: detectedAuthor,
-        thumbnail: detectedThumb,
-      };
-    } catch (e: any) {
-      console.warn('ffmpeg Instagram audio conversion error:', e?.message);
-    }
-  }
-
-  return null;
-}
-
 async function startServer() {
   const app = express();
   const PORT = 3000;
@@ -397,34 +253,61 @@ async function startServer() {
     }
   });
 
-  // 1. Unified Audio Stream Endpoint (serves clean 16kHz WAV format for YouTube & Instagram)
+  // OMDb Proxy Endpoint (Secure Server-Side with process.env.OMDB_API_KEY)
+  app.all('/api/omdb', async (req, res) => {
+    const apiKey = (process.env.OMDB_API_KEY || '').trim().replace(/^["']|["']$/g, '');
+    if (!apiKey) {
+      return res.status(500).json({
+        Response: 'False',
+        Error: 'OMDB_API_KEY is not configured on the server. Please set OMDB_API_KEY in environment variables.',
+      });
+    }
+
+    try {
+      const params = new URLSearchParams();
+      const source = { ...req.query, ...req.body };
+      for (const [k, v] of Object.entries(source)) {
+        if (k.toLowerCase() !== 'apikey' && v !== undefined && v !== null && v !== '') {
+          params.set(k, String(v));
+        }
+      }
+      params.set('apikey', apiKey);
+
+      const omdbRes = await fetch(`https://www.omdbapi.com/?${params.toString()}`, {
+        headers: {
+          'Accept': 'application/json',
+        },
+        signal: AbortSignal.timeout(10000),
+      });
+
+      if (omdbRes.ok) {
+        const data = await omdbRes.json();
+        return res.json(data);
+      } else {
+        return res.status(omdbRes.status).json({
+          Response: 'False',
+          Error: `OMDb upstream error (${omdbRes.status})`,
+        });
+      }
+    } catch (err: any) {
+      console.warn('OMDb server proxy error:', err?.message);
+      return res.status(500).json({
+        Response: 'False',
+        Error: 'Failed to communicate with OMDb API service.',
+      });
+    }
+  });
+
+  // 1. Unified Audio Stream Endpoint (serves clean 16kHz WAV format for YouTube)
   app.all('/api/youtube/audio', async (req, res) => {
     const rawUrl = (req.body?.url || req.query?.url || '') as string;
     const rawId = (req.body?.videoId || req.body?.id || req.query?.id || req.query?.videoId || '') as string;
-
-    // Check if input is an Instagram URL or Shortcode
-    const igShortcode = parseInstagramShortcode(rawUrl) || (rawUrl.includes('instagram') ? rawId : null);
-    if (igShortcode) {
-      const cacheDir = path.join(os.tmpdir(), 'ig_media_cache');
-      const wavPath = path.join(cacheDir, `${igShortcode}.wav`);
-      if (fs.existsSync(wavPath) && fs.statSync(wavPath).size > 1000) {
-        res.setHeader('Content-Type', 'audio/wav');
-        return res.sendFile(wavPath);
-      }
-
-      const igMedia = await downloadInstagramMedia(rawUrl || `https://www.instagram.com/reel/${igShortcode}/`, igShortcode);
-      if (igMedia?.wavPath && fs.existsSync(igMedia.wavPath)) {
-        res.setHeader('Content-Type', 'audio/wav');
-        return res.sendFile(igMedia.wavPath);
-      }
-      return res.status(500).json({ error: 'Не удалось загрузить аудио из Instagram' });
-    }
 
     const match = rawUrl.match(/(?:youtu\.be\/|youtube\.com\/(?:embed\/|v\/|watch\?v=|watch\?.+&v=|shorts\/|live\/))([\w-]{11})/) || rawId.match(/^[\w-]{11}$/);
     const videoId = match ? (match[1] || match[0]) : null;
 
     if (!videoId) {
-      return res.status(400).json({ error: 'Неверный идентификатор или ссылка YouTube / Instagram видео' });
+      return res.status(400).json({ error: 'Неверный идентификатор или ссылка YouTube видео' });
     }
 
     const cacheDir = path.join(os.tmpdir(), 'yt_audio_cache');
@@ -1008,82 +891,7 @@ async function startServer() {
     }
   });
 
-  // 4. Instagram Info Endpoint
-  app.all('/api/instagram/info', async (req, res) => {
-    const rawUrl = (req.body?.url || req.query?.url || '') as string;
-    const shortcode = parseInstagramShortcode(rawUrl);
-    if (!shortcode) {
-      return res.status(400).json({ error: 'Неверная ссылка на Instagram Reel / Post' });
-    }
-
-    try {
-      const oembedRes = await fetch(`https://api.instagram.com/oembed/?url=${encodeURIComponent(rawUrl)}`, {
-        signal: AbortSignal.timeout(5000),
-      });
-      if (oembedRes.ok) {
-        const data = (await oembedRes.json()) as any;
-        return res.json({
-          success: true,
-          shortcode,
-          title: data.title || `Instagram Reel (${shortcode})`,
-          author: data.author_name || 'Instagram Creator',
-          thumbnail: data.thumbnail_url || '',
-          videoUrl: `/api/instagram/stream?id=${shortcode}`,
-        });
-      }
-    } catch {}
-
-    return res.json({
-      success: true,
-      shortcode,
-      title: `Instagram Reel (${shortcode})`,
-      author: 'Instagram',
-      videoUrl: `/api/instagram/stream?id=${shortcode}`,
-    });
-  });
-
-  // 5. Instagram Stream Endpoint (HTTP 206 Partial Content Range Video Streaming)
-  app.get('/api/instagram/stream', (req, res) => {
-    const rawId = (req.query?.id || req.query?.shortcode || '') as string;
-    const shortcode = parseInstagramShortcode(rawId) || rawId;
-    if (!shortcode) return res.status(400).send('Missing Instagram shortcode');
-
-    const cacheDir = path.join(os.tmpdir(), 'ig_media_cache');
-    const mp4Path = path.join(cacheDir, `${shortcode}.mp4`);
-
-    if (!fs.existsSync(mp4Path)) {
-      return res.status(404).send('Instagram video not found or not yet cached');
-    }
-
-    const stat = fs.statSync(mp4Path);
-    const fileSize = stat.size;
-    const range = req.headers.range;
-
-    if (range) {
-      const parts = range.replace(/bytes=/, '').split('-');
-      const start = parseInt(parts[0], 10);
-      const end = parts[1] ? parseInt(parts[1], 10) : fileSize - 1;
-      const chunksize = (end - start) + 1;
-      const file = fs.createReadStream(mp4Path, { start, end });
-      const head = {
-        'Content-Range': `bytes ${start}-${end}/${fileSize}`,
-        'Accept-Ranges': 'bytes',
-        'Content-Length': chunksize,
-        'Content-Type': 'video/mp4',
-      };
-      res.writeHead(206, head);
-      file.pipe(res);
-    } else {
-      const head = {
-        'Content-Length': fileSize,
-        'Content-Type': 'video/mp4',
-      };
-      res.writeHead(200, head);
-      fs.createReadStream(mp4Path).pipe(res);
-    }
-  });
-
-  // 6. Deepgram AI Speech-to-Text Endpoint (Nova-3 model, ultra-fast transcription for YouTube & Instagram)
+  // 4. Deepgram AI Speech-to-Text Endpoint (Nova-3 model, ultra-fast transcription for YouTube)
   app.post('/api/deepgram/transcribe', async (req, res) => {
     const apiKey = process.env.DEEPGRAM_API_KEY;
     if (!apiKey) {
@@ -1114,27 +922,10 @@ async function startServer() {
       const rawId = (req.query?.videoId || req.query?.id || parsedBody?.videoId || parsedBody?.id || '') as string;
       const rawUrl = (req.query?.url || parsedBody?.url || '') as string;
 
-      // 1. Check Instagram audio cache or download on-the-fly
-      const igShortcode = parseInstagramShortcode(rawUrl) || (rawUrl.includes('instagram') ? rawId : null);
-      if (!audioBuffer && igShortcode) {
-        const cacheDir = path.join(os.tmpdir(), 'ig_media_cache');
-        const wavPath = path.join(cacheDir, `${igShortcode}.wav`);
-        if (fs.existsSync(wavPath) && fs.statSync(wavPath).size > 1000) {
-          audioBuffer = fs.readFileSync(wavPath);
-          contentType = 'audio/wav';
-        } else {
-          const igMedia = await downloadInstagramMedia(rawUrl || `https://www.instagram.com/reel/${igShortcode}/`, igShortcode);
-          if (igMedia?.wavPath && fs.existsSync(igMedia.wavPath)) {
-            audioBuffer = fs.readFileSync(igMedia.wavPath);
-            contentType = 'audio/wav';
-          }
-        }
-      }
-
       const match = `${rawUrl} ${rawId}`.match(/(?:youtu\.be\/|youtube\.com\/(?:embed\/|v\/|watch\?v=|watch\?.+&v=|shorts\/|live\/))([\w-]{11})/) || `${rawUrl} ${rawId}`.match(/[\w-]{11}/);
       const videoId = match ? (match[1] || match[0]) : null;
 
-      // 2. Check YouTube audio cache or download on-the-fly
+      // Check YouTube audio cache or download on-the-fly
       if (!audioBuffer && videoId) {
         const cacheDir = path.join(os.tmpdir(), 'yt_audio_cache');
         const wavPath = path.join(cacheDir, `${videoId}.wav`);
