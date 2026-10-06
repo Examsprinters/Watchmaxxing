@@ -567,7 +567,7 @@ Today we are practicing listening comprehension.`);
                 </button>
               </div>
               <textarea
-                value={pastedEnText}
+                value={pastedEnText ?? ''}
                 onChange={(e) => setPastedEnText(e.target.value)}
                 placeholder="Вставьте содержимое .srt файла или текст с таймкодами (например: 00:00:01 --> 00:00:05 Hello!). Можно также вставить фразы построчно."
                 rows={6}
@@ -580,7 +580,7 @@ Today we are practicing listening comprehension.`);
                 Русский перевод (необязательно)
               </label>
               <textarea
-                value={pastedRuText}
+                value={pastedRuText ?? ''}
                 onChange={(e) => setPastedRuText(e.target.value)}
                 placeholder="Вставьте перевод .srt для подсказки по клавише T..."
                 rows={3}

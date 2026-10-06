@@ -193,7 +193,7 @@ export const CustomVideoModal: React.FC<CustomVideoModalProps> = ({
             </label>
             <input
               type="text"
-              value={title}
+              value={title ?? ''}
               onChange={(e) => setTitle(e.target.value)}
               placeholder="e.g. TED Talk on Language Acquisition"
               className="w-full text-sm px-3 py-2 bg-stone-50 border border-stone-300 rounded-md focus:ring-1 focus:ring-stone-800 focus:outline-none"
@@ -234,7 +234,7 @@ export const CustomVideoModal: React.FC<CustomVideoModalProps> = ({
             ) : (
               <input
                 type="url"
-                value={videoUrl}
+                value={videoUrl ?? ''}
                 onChange={(e) => setVideoUrl(e.target.value)}
                 placeholder="https://example.com/clip.mp4"
                 className="w-full text-sm font-mono px-3 py-2 bg-stone-50 border border-stone-300 rounded-md focus:ring-1 focus:ring-stone-800 focus:outline-none"
@@ -281,7 +281,7 @@ export const CustomVideoModal: React.FC<CustomVideoModalProps> = ({
             </div>
 
             <textarea
-              value={subtitleText}
+              value={subtitleText ?? ''}
               onChange={(e) => setSubtitleText(e.target.value)}
               rows={8}
               placeholder={`1\n00:00:01,000 --> 00:00:04,500\nSubtitle text goes here...`}
@@ -293,7 +293,7 @@ export const CustomVideoModal: React.FC<CustomVideoModalProps> = ({
             <input
               type="checkbox"
               id="mergeCheck"
-              checked={mergeShortSentences}
+              checked={Boolean(mergeShortSentences)}
               onChange={(e) => setMergeShortSentences(e.target.checked)}
               className="rounded border-stone-300 text-stone-900 focus:ring-stone-800"
             />

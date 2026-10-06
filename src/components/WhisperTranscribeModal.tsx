@@ -272,7 +272,7 @@ export const WhisperTranscribeModal: React.FC<WhisperTranscribeModalProps> = ({
               </label>
               <select
                 disabled={isProcessing}
-                value={selectedModel}
+                value={selectedModel ?? 'whisper-tiny'}
                 onChange={(e) => setSelectedModel(e.target.value as ASRModel)}
                 className="w-full px-3 py-2 rounded-xl bg-black/[0.03] border border-black/[0.08] text-slate-800 font-medium focus:outline-none focus:ring-2 focus:ring-blue-500/20"
               >
@@ -291,7 +291,7 @@ export const WhisperTranscribeModal: React.FC<WhisperTranscribeModalProps> = ({
               </label>
               <select
                 disabled={isProcessing}
-                value={selectedLanguage}
+                value={selectedLanguage ?? 'en'}
                 onChange={(e) => setSelectedLanguage(e.target.value)}
                 className="w-full px-3 py-2 rounded-xl bg-black/[0.03] border border-black/[0.08] text-slate-800 font-medium focus:outline-none focus:ring-2 focus:ring-blue-500/20"
               >

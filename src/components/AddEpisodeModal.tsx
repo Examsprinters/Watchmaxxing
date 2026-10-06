@@ -308,7 +308,7 @@ export const AddEpisodeModal: React.FC<AddEpisodeModalProps> = ({
               <input
                 type="text"
                 placeholder={`Серия ${nextEpNum}`}
-                value={episodeTitle}
+                value={episodeTitle ?? ''}
                 onChange={(e) => setEpisodeTitle(e.target.value)}
                 className="w-full px-3 py-1.5 rounded-xl bg-white/[0.05] text-white placeholder-stone-500 text-xs focus:outline-none focus:bg-white/[0.08]"
               />
@@ -352,7 +352,7 @@ export const AddEpisodeModal: React.FC<AddEpisodeModalProps> = ({
                 type="url"
                 required={videoSourceType === 'url'}
                 placeholder="https://.../video.mp4 или playlist.m3u8"
-                value={videoUrl}
+                value={videoUrl ?? ''}
                 onChange={(e) => setVideoUrl(e.target.value)}
                 className="w-full px-3 py-1.5 rounded-xl bg-white/[0.05] text-white placeholder-stone-500 text-xs font-mono focus:outline-none focus:bg-white/[0.08]"
               />
@@ -433,7 +433,7 @@ export const AddEpisodeModal: React.FC<AddEpisodeModalProps> = ({
                   <input
                     type="url"
                     placeholder="https://.../subs.srt или .vtt"
-                    value={subtitleUrl}
+                    value={subtitleUrl ?? ''}
                     onChange={(e) => {
                       setSubtitleUrl(e.target.value);
                       setSubtitleCuesCount(null);
@@ -526,7 +526,7 @@ export const AddEpisodeModal: React.FC<AddEpisodeModalProps> = ({
                   <input
                     type="url"
                     placeholder="https://.../subs_ru.srt"
-                    value={ruSubtitleUrl}
+                    value={ruSubtitleUrl ?? ''}
                     onChange={(e) => {
                       setRuSubtitleUrl(e.target.value);
                       setRuSubtitleCuesCount(null);

@@ -389,7 +389,7 @@ export const AddSeriesModal: React.FC<AddSeriesModalProps> = ({
               <input
                 type="text"
                 placeholder="IMDb ссылка (опционально: постер, жанры и описание)"
-                value={imdbUrl}
+                value={imdbUrl ?? ''}
                 onChange={handleInputChange}
                 onKeyDown={(e) => {
                   if (e.key === 'Enter') {
@@ -429,7 +429,7 @@ export const AddSeriesModal: React.FC<AddSeriesModalProps> = ({
                 type="text"
                 required
                 placeholder={mediaType === 'movie' ? 'Название фильма *' : 'Название сериала *'}
-                value={seriesTitle}
+                value={seriesTitle ?? ''}
                 onChange={(e) => setSeriesTitle(e.target.value)}
                 className="w-full px-3.5 py-2 rounded-xl bg-slate-50 hover:bg-slate-100/70 focus:bg-white text-slate-900 placeholder-slate-400 text-xs border border-slate-200/80 focus:border-blue-500 outline-none transition-all"
               />
@@ -440,7 +440,7 @@ export const AddSeriesModal: React.FC<AddSeriesModalProps> = ({
                 <input
                   type="text"
                   placeholder="Название серии (например, Серия 1)"
-                  value={episodeTitle}
+                  value={episodeTitle ?? ''}
                   onChange={(e) => setEpisodeTitle(e.target.value)}
                   className="w-full px-3.5 py-2 rounded-xl bg-slate-50 hover:bg-slate-100/70 focus:bg-white text-slate-900 placeholder-slate-400 text-xs border border-slate-200/80 focus:border-blue-500 outline-none transition-all"
                 />
@@ -448,7 +448,7 @@ export const AddSeriesModal: React.FC<AddSeriesModalProps> = ({
                 <input
                   type="text"
                   placeholder="Год (например, 2024)"
-                  value={year}
+                  value={year ?? ''}
                   onChange={(e) => setYear(e.target.value)}
                   className="w-full px-3.5 py-2 rounded-xl bg-slate-50 hover:bg-slate-100/70 focus:bg-white text-slate-900 placeholder-slate-400 text-xs border border-slate-200/80 focus:border-blue-500 outline-none transition-all"
                 />
@@ -490,7 +490,7 @@ export const AddSeriesModal: React.FC<AddSeriesModalProps> = ({
                   type="url"
                   required={videoSourceType === 'url'}
                   placeholder="https://.../video.mp4"
-                  value={videoUrl}
+                  value={videoUrl ?? ''}
                   onChange={(e) => setVideoUrl(e.target.value)}
                   className="w-full px-3.5 py-2 rounded-xl bg-slate-50 hover:bg-slate-100/70 focus:bg-white text-slate-900 placeholder-slate-400 text-xs font-mono border border-slate-200/80 focus:border-blue-500 outline-none transition-all"
                 />
@@ -554,7 +554,7 @@ export const AddSeriesModal: React.FC<AddSeriesModalProps> = ({
                   <input
                     type="url"
                     placeholder="https://.../subs.srt"
-                    value={subtitleUrl}
+                    value={subtitleUrl ?? ''}
                     onChange={(e) => {
                       setSubtitleUrl(e.target.value);
                       setSubtitleCuesCount(null);
@@ -639,7 +639,7 @@ export const AddSeriesModal: React.FC<AddSeriesModalProps> = ({
                   <input
                     type="url"
                     placeholder="https://.../subs_ru.srt"
-                    value={ruSubtitleUrl}
+                    value={ruSubtitleUrl ?? ''}
                     onChange={(e) => setRuSubtitleUrl(e.target.value)}
                     className="w-full px-3.5 py-1.5 rounded-xl bg-white text-slate-900 placeholder-slate-400 text-xs font-mono border border-slate-200 outline-none"
                   />

@@ -48,16 +48,16 @@ export const EditEpisodeModal: React.FC<EditEpisodeModalProps> = ({
 
   useEffect(() => {
     if (episode) {
-      setTitle(episode.title);
-      setVideoUrl(episode.videoUrl);
+      setTitle(episode.title || '');
+      setVideoUrl(episode.videoUrl || '');
       setSeasonNumber(episode.seasonNumber || 1);
       setEpisodeNumber(episode.episodeNumber || 1);
     }
     if (series) {
-      setSeriesTitle(series.title);
-      setPosterUrl(series.posterUrl);
-      setYear(series.year);
-      setRating(series.rating);
+      setSeriesTitle(series.title || '');
+      setPosterUrl(series.posterUrl || '');
+      setYear(series.year ?? new Date().getFullYear());
+      setRating(series.rating || '—');
       setGenres(series.genres || []);
       setDescription(series.description || '');
     }
@@ -178,7 +178,7 @@ export const EditEpisodeModal: React.FC<EditEpisodeModalProps> = ({
             <input
               type="text"
               placeholder="Ссылка на IMDb для автообновления данных"
-              value={imdbUrl}
+              value={imdbUrl ?? ''}
               onChange={handleInputChange}
               onKeyDown={(e) => {
                 if (e.key === 'Enter') {
@@ -208,7 +208,7 @@ export const EditEpisodeModal: React.FC<EditEpisodeModalProps> = ({
                 </label>
                 <input
                   type="text"
-                  value={seriesTitle}
+                  value={seriesTitle ?? ''}
                   onChange={(e) => setSeriesTitle(e.target.value)}
                   className="w-full px-3 py-2 rounded-xl bg-white/[0.05] text-white text-xs focus:outline-none focus:bg-white/[0.08]"
                 />
@@ -221,7 +221,7 @@ export const EditEpisodeModal: React.FC<EditEpisodeModalProps> = ({
               </label>
               <input
                 type="text"
-                value={title}
+                value={title ?? ''}
                 onChange={(e) => setTitle(e.target.value)}
                 className="w-full px-3 py-2 rounded-xl bg-white/[0.05] text-white text-xs focus:outline-none focus:bg-white/[0.08]"
               />
@@ -235,7 +235,7 @@ export const EditEpisodeModal: React.FC<EditEpisodeModalProps> = ({
             </label>
             <input
               type="url"
-              value={videoUrl}
+              value={videoUrl ?? ''}
               onChange={(e) => setVideoUrl(e.target.value)}
               className="w-full px-3 py-2 rounded-xl bg-white/[0.05] text-white text-xs font-mono focus:outline-none focus:bg-white/[0.08]"
             />
@@ -258,7 +258,7 @@ export const EditEpisodeModal: React.FC<EditEpisodeModalProps> = ({
               <input
                 type="url"
                 placeholder="https://.../poster.jpg"
-                value={posterUrl}
+                value={posterUrl ?? ''}
                 onChange={(e) => setPosterUrl(e.target.value)}
                 className="flex-1 px-3 py-2 rounded-xl bg-white/[0.05] text-white text-xs font-mono focus:outline-none focus:bg-white/[0.08]"
               />

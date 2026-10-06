@@ -114,7 +114,7 @@ export const SeriesSearchDropdown: React.FC<SeriesSearchDropdownProps> = ({
         <Search className="absolute left-3.5 w-4 h-4 text-slate-400 pointer-events-none" />
         <input
           type="text"
-          value={query}
+          value={query ?? ''}
           onFocus={() => {
             if (results.length > 0) setIsOpen(true);
           }}

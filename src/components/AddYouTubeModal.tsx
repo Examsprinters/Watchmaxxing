@@ -448,7 +448,7 @@ export const AddYouTubeModal: React.FC<AddYouTubeModalProps> = ({
                 type="text"
                 autoFocus
                 disabled={isProcessing}
-                value={url}
+                value={url ?? ''}
                 onChange={(e) => setUrl(e.target.value)}
                 placeholder="Вставьте ссылку на YouTube (youtube.com/watch?v=...)"
                 className="w-full bg-transparent px-3 py-1.5 text-xs text-slate-900 placeholder:text-slate-400 focus:outline-none disabled:opacity-50"

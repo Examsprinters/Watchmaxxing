@@ -255,7 +255,7 @@ export const DictationConsole: React.FC<DictationConsoleProps> = ({
         <div className="relative">
           <textarea
             ref={inputRef}
-            value={userInput}
+            value={userInput ?? ''}
             onChange={(e) => setUserInput(e.target.value)}
             onKeyDown={handleKeyDown}
             rows={3}

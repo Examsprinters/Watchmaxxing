@@ -223,7 +223,7 @@ export const BookingSection: React.FC = () => {
                   Выбранный формат:
                 </label>
                 <select
-                  value={selectedFormat}
+                  value={selectedFormat ?? ''}
                   onChange={(e) => setSelectedFormat(e.target.value)}
                   className="w-full bg-white/[0.05] border border-white/10 rounded-xl px-3.5 py-2.5 text-xs sm:text-sm text-white focus:outline-none focus:border-amber-400"
                 >
@@ -238,7 +238,7 @@ export const BookingSection: React.FC = () => {
                   Ваш примерный уровень английского:
                 </label>
                 <select
-                  value={userLevel}
+                  value={userLevel ?? ''}
                   onChange={(e) => setUserLevel(e.target.value)}
                   className="w-full bg-white/[0.05] border border-white/10 rounded-xl px-3.5 py-2.5 text-xs sm:text-sm text-white focus:outline-none focus:border-amber-400"
                 >
@@ -254,7 +254,7 @@ export const BookingSection: React.FC = () => {
                   Главная цель:
                 </label>
                 <select
-                  value={userGoal}
+                  value={userGoal ?? ''}
                   onChange={(e) => setUserGoal(e.target.value)}
                   className="w-full bg-white/[0.05] border border-white/10 rounded-xl px-3.5 py-2.5 text-xs sm:text-sm text-white focus:outline-none focus:border-amber-400"
                 >
@@ -272,7 +272,7 @@ export const BookingSection: React.FC = () => {
                 <input
                   type="text"
                   placeholder="Например, Алексей"
-                  value={studentName}
+                  value={studentName ?? ''}
                   onChange={(e) => setStudentName(e.target.value)}
                   className="w-full bg-white/[0.05] border border-white/10 rounded-xl px-3.5 py-2.5 text-xs sm:text-sm text-white focus:outline-none focus:border-amber-400"
                 />

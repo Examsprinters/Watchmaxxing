@@ -112,7 +112,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
             <label className="relative inline-flex items-center cursor-pointer shrink-0">
               <input
                 type="checkbox"
-                checked={settings.strictPunctuation}
+                checked={Boolean(settings.strictPunctuation)}
                 onChange={(e) => update('strictPunctuation', e.target.checked)}
                 className="sr-only peer"
               />
@@ -129,7 +129,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
             <label className="relative inline-flex items-center cursor-pointer shrink-0">
               <input
                 type="checkbox"
-                checked={settings.strictCapitalization}
+                checked={Boolean(settings.strictCapitalization)}
                 onChange={(e) => update('strictCapitalization', e.target.checked)}
                 className="sr-only peer"
               />
@@ -146,7 +146,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
             <label className="relative inline-flex items-center cursor-pointer shrink-0">
               <input
                 type="checkbox"
-                checked={settings.autoAdvanceOnSuccess}
+                checked={Boolean(settings.autoAdvanceOnSuccess)}
                 onChange={(e) => update('autoAdvanceOnSuccess', e.target.checked)}
                 className="sr-only peer"
               />
@@ -163,7 +163,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
             <label className="relative inline-flex items-center cursor-pointer shrink-0">
               <input
                 type="checkbox"
-                checked={settings.replayAfterCorrect ?? true}
+                checked={settings.replayAfterCorrect !== undefined ? Boolean(settings.replayAfterCorrect) : true}
                 onChange={(e) => update('replayAfterCorrect', e.target.checked)}
                 className="sr-only peer"
               />
@@ -180,7 +180,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
             <label className="relative inline-flex items-center cursor-pointer shrink-0">
               <input
                 type="checkbox"
-                checked={settings.skipCompletedOnRewind ?? true}
+                checked={settings.skipCompletedOnRewind !== undefined ? Boolean(settings.skipCompletedOnRewind) : true}
                 onChange={(e) => update('skipCompletedOnRewind', e.target.checked)}
                 className="sr-only peer"
               />

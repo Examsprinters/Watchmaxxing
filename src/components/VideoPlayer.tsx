@@ -3437,7 +3437,7 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
                             type="text"
                             readOnly
                             tabIndex={-1}
-                            value={pw.displayClean}
+                            value={pw.displayClean ?? ''}
                             className="sr-only"
                           />
 
@@ -3502,7 +3502,7 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
                           ) : (
                             <div className="relative inline-flex items-baseline justify-center">
                               {/* Transparent functional input overlaid on the word */}
-                               <input
+                              <input
                                 ref={el => { wordInputRefs.current[pw.index] = el; }}
                                 data-word-input="true"
                                 data-word-index={pw.index}
@@ -3513,7 +3513,7 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
                                 spellCheck={false}
                                 tabIndex={0}
                                 maxLength={pw.displayClean.length + 2}
-                                value={currentVal}
+                                value={currentVal ?? ''}
                                 onChange={e => handleWordChange(pw.index, e.target.value)}
                                 onKeyDown={e => handleWordKeyDown(pw.index, e)}
                                 onFocus={(e) => {
@@ -3717,7 +3717,7 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
                   <input
                     ref={inputRef}
                     type="text"
-                    value={userInput}
+                    value={userInput ?? ''}
                     onChange={(e) => setUserInput(e.target.value)}
                     placeholder="Напишите услышанное..."
                     className="w-full bg-transparent text-white placeholder:text-white/30 text-sm sm:text-base px-3 py-1.5 focus:outline-none font-mono"
@@ -4236,7 +4236,7 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
                 min="0"
                 max="1"
                 step="0.05"
-                value={isMuted ? 0 : volume}
+                value={isMuted ? 0 : (volume ?? 1)}
                 onChange={(e) => {
                   const val = parseFloat(e.target.value);
                   setVolume(val);
@@ -4251,7 +4251,7 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
                   }
                 }}
                 className="w-12 sm:w-16 h-1 accent-sky-400 bg-white/20 rounded-full cursor-pointer"
-                title={`Громкость: ${Math.round((isMuted ? 0 : volume) * 100)}%`}
+                title={`Громкость: ${Math.round((isMuted ? 0 : (volume ?? 1)) * 100)}%`}
               />
             </div>
 
@@ -4402,7 +4402,7 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
                           <input
                             type="checkbox"
                             disabled={segments.length === 0}
-                            checked={showEnSubtitles}
+                            checked={Boolean(showEnSubtitles)}
                             onChange={(e) => {
                               const checked = e.target.checked;
                               setShowEnSubtitles(checked);
@@ -4432,7 +4432,7 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
                           <input
                             type="checkbox"
                             disabled={localRussianSegments.length === 0}
-                            checked={showRuSubtitles}
+                            checked={Boolean(showRuSubtitles)}
                             onChange={(e) => {
                               const checked = e.target.checked;
                               setShowRuSubtitles(checked);

@@ -1,4 +1,4 @@
-import React, { useState, useRef } from 'react';
+import React, { useState, useRef, useEffect } from 'react';
 import { 
   X, 
   Upload, 
@@ -9,12 +9,13 @@ import {
   FileText,
   Loader2,
   CheckCircle2,
-  Youtube
+  Youtube,
+  Clipboard,
+  Languages
 } from 'lucide-react';
 import { Lesson, Series } from '../types/dictation';
 import { parseSRT, parseVTT, processCuesIntoDictationSegments } from '../utils/srtParser';
 import { isYouTubeUrl, getYouTubeThumbnail } from '../utils/youtubeService';
-import { WhisperTranscribeModal } from './WhisperTranscribeModal';
 
 interface SetupEpisodeMediaModalProps {
   isOpen: boolean;
@@ -61,7 +62,7 @@ export const SetupEpisodeMediaModal: React.FC<SetupEpisodeMediaModalProps> = ({
   const subFileInputRef = useRef<HTMLInputElement>(null);
   const ruFileInputRef = useRef<HTMLInputElement>(null);
 
-  React.useEffect(() => {
+  useEffect(() => {
     if (isOpen && episode) {
       setVideoUrl(episode.videoUrl || '');
       setLocalVideoFile(null);
@@ -81,6 +82,19 @@ export const SetupEpisodeMediaModal: React.FC<SetupEpisodeMediaModalProps> = ({
   }, [isOpen, episode]);
 
   if (!isOpen || !episode) return null;
+
+  const handlePasteClipboard = async (target: 'video' | 'sub') => {
+    try {
+      if (navigator.clipboard && navigator.clipboard.readText) {
+        const text = await navigator.clipboard.readText();
+        if (text && text.trim()) {
+          if (target === 'video') setVideoUrl(text.trim());
+          if (target === 'sub') setSubtitleUrl(text.trim());
+          setError(null);
+        }
+      }
+    } catch {}
+  };
 
   const handleVideoFileChange = (file: File) => {
     setError(null);
@@ -162,7 +176,7 @@ export const SetupEpisodeMediaModal: React.FC<SetupEpisodeMediaModalProps> = ({
       return;
     }
 
-    // Generic drop onto the modal: categorize files automatically
+    // Generic drop onto modal
     fileList.forEach(file => {
       const name = file.name.toLowerCase();
       if (name.endsWith('.mp4') || name.endsWith('.mkv') || name.endsWith('.webm') || name.endsWith('.mov') || name.endsWith('.avi')) {
@@ -191,7 +205,7 @@ export const SetupEpisodeMediaModal: React.FC<SetupEpisodeMediaModalProps> = ({
       }
     } else {
       if (!finalVideoUrl) {
-        setError('Пожалуйста, укажите прямую ссылку на видео');
+        setError('Пожалуйста, укажите ссылку на видео');
         return;
       }
     }
@@ -199,7 +213,7 @@ export const SetupEpisodeMediaModal: React.FC<SetupEpisodeMediaModalProps> = ({
     setIsProcessing(true);
 
     try {
-      // 1. Process English subtitles (Optional: can be added later in player)
+      // 1. Process English subtitles
       let enSubText = '';
       let isVtt = false;
 
@@ -276,7 +290,8 @@ export const SetupEpisodeMediaModal: React.FC<SetupEpisodeMediaModalProps> = ({
 
   return (
     <div 
-      className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/60 backdrop-blur-sm animate-in fade-in duration-200"
+      className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-5 bg-black/40 backdrop-blur-xl animate-in fade-in duration-200"
+      onClick={!isProcessing ? onClose : undefined}
       onDragEnter={(e) => { e.preventDefault(); e.stopPropagation(); setIsDraggingOverModal(true); }}
       onDragOver={(e) => { e.preventDefault(); e.stopPropagation(); setIsDraggingOverModal(true); }}
       onDragLeave={(e) => {
@@ -293,40 +308,44 @@ export const SetupEpisodeMediaModal: React.FC<SetupEpisodeMediaModalProps> = ({
     >
       <div 
         onClick={(e) => e.stopPropagation()}
-        className={`bg-white rounded-[32px] shadow-2xl border transition-all duration-200 w-full max-w-xl overflow-hidden flex flex-col max-h-[90vh] relative ${
-          isDraggingOverModal ? 'border-amber-400 ring-4 ring-amber-400/20' : 'border-slate-100'
+        className={`relative w-full max-w-[500px] bg-white/85 backdrop-blur-2xl rounded-[32px] shadow-[0_24px_70px_rgba(0,0,0,0.16),0_1px_0_rgba(255,255,255,0.9)_inset] border border-white/70 text-slate-900 p-5 sm:p-6 select-none overflow-hidden flex flex-col max-h-[92vh] animate-in zoom-in-95 duration-200 ${
+          isDraggingOverModal ? 'ring-2 ring-slate-900/20' : ''
         }`}
       >
         {/* Drag overlay hint */}
         {isDraggingOverModal && (
-          <div className="absolute inset-0 z-40 bg-amber-500/10 backdrop-blur-xs flex flex-col items-center justify-center pointer-events-none p-6 text-center animate-in fade-in duration-150">
-            <div className="p-4 rounded-full bg-white shadow-xl text-amber-600 mb-2 scale-110">
-              <Upload className="w-8 h-8 animate-bounce" />
+          <div className="absolute inset-0 z-40 bg-slate-900/10 backdrop-blur-xs flex flex-col items-center justify-center pointer-events-none p-6 text-center animate-in fade-in duration-150">
+            <div className="p-3 rounded-2xl bg-white shadow-xl text-slate-900 mb-2 scale-110">
+              <Upload className="w-6 h-6 animate-bounce" />
             </div>
-            <span className="text-base font-bold text-slate-900">
+            <span className="text-sm font-bold text-slate-900">
               Отпустите файлы здесь
             </span>
-            <span className="text-xs text-slate-600 font-medium mt-1">
+            <span className="text-xs text-slate-500 font-medium mt-0.5">
               Субтитры (.srt / .vtt) и видео (.mp4 / .mkv) прикрепятся автоматически
             </span>
           </div>
         )}
 
-        {/* Header */}
-        <div className="px-6 py-5 border-b border-slate-100 flex items-center justify-between gap-3 shrink-0">
+        {/* Header (Apple HIG style) */}
+        <div className="flex items-start justify-between pb-4 border-b border-slate-200/50 shrink-0">
           <div className="flex items-center gap-3 min-w-0">
-            {series?.posterUrl && (
+            {series?.posterUrl ? (
               <img 
                 src={series.posterUrl} 
                 alt="" 
-                className="w-9 h-12 rounded-xl object-cover shadow-xs shrink-0" 
+                className="w-9 h-11 rounded-xl object-cover shadow-2xs shrink-0 border border-slate-200/60" 
               />
+            ) : (
+              <div className="w-9 h-9 rounded-2xl flex items-center justify-center shrink-0 shadow-2xs bg-slate-900/5 text-slate-700">
+                <FileVideo className="w-5 h-5 text-slate-700" />
+              </div>
             )}
             <div className="min-w-0">
-              <h2 className="text-base sm:text-lg font-bold text-slate-900 truncate">
+              <h2 className="text-base font-semibold text-slate-900 tracking-tight leading-tight truncate">
                 {series?.mediaType === 'movie' ? `Фильм: ${episode.title}` : `Серия: ${episode.title}`}
               </h2>
-              <p className="text-xs text-slate-500 truncate">
+              <p className="text-xs text-slate-500 mt-0.5 font-normal truncate">
                 {series?.title} {series?.mediaType !== 'movie' ? `· Сезон ${episode.seasonNumber || 1}, Серия ${episode.episodeNumber || 1}` : ''}
               </p>
             </div>
@@ -334,35 +353,36 @@ export const SetupEpisodeMediaModal: React.FC<SetupEpisodeMediaModalProps> = ({
 
           <button
             onClick={onClose}
-            className="w-8 h-8 rounded-full bg-slate-100 hover:bg-slate-200 text-slate-500 hover:text-slate-800 transition-colors flex items-center justify-center cursor-pointer shrink-0"
+            className="w-7 h-7 rounded-full bg-slate-200/60 hover:bg-slate-200 text-slate-500 hover:text-slate-900 flex items-center justify-center transition-colors cursor-pointer shrink-0"
+            title="Закрыть"
           >
-            <X className="w-4 h-4" />
+            <X className="w-3.5 h-3.5" />
           </button>
         </div>
 
-        {/* Scrollable Content */}
-        <div className="p-6 overflow-y-auto space-y-6 flex-1">
+        {/* Content Body */}
+        <div className="py-4 space-y-4 overflow-y-auto flex-1 pr-0.5">
           {error && (
-            <div className="p-3.5 rounded-2xl bg-rose-50 border border-rose-200/80 text-rose-700 text-xs flex items-center gap-2.5">
-              <AlertCircle className="w-4 h-4 shrink-0 text-rose-500" />
-              <span>{error}</span>
+            <div className="p-3 bg-red-50/80 border border-red-200/60 rounded-2xl flex items-start gap-2.5 text-xs text-red-700">
+              <AlertCircle className="w-4 h-4 shrink-0 text-red-500 mt-0.5" />
+              <div className="flex-1 leading-relaxed">{error}</div>
             </div>
           )}
 
-          {/* 1. Video Source */}
-          <div className="space-y-3">
+          {/* 1. Video Section */}
+          <div className="space-y-1.5">
             <div className="flex items-center justify-between">
-              <label className="text-xs font-bold text-slate-800 uppercase tracking-wider flex items-center gap-1.5">
-                <FileVideo className="w-3.5 h-3.5 text-blue-600" />
-                <span>1. Видео</span>
+              <label className="block text-xs font-medium text-slate-600">
+                1. Видео
               </label>
-
-              <div className="flex rounded-lg bg-slate-100 p-0.5 text-xs">
+              <div className="p-0.5 bg-slate-100/80 rounded-xl flex border border-slate-200/50">
                 <button
                   type="button"
                   onClick={() => setVideoSourceType('url')}
-                  className={`px-3 py-1 rounded-md font-medium transition-all cursor-pointer ${
-                    videoSourceType === 'url' ? 'bg-white text-slate-900 shadow-xs' : 'text-slate-500'
+                  className={`px-2.5 py-1 rounded-lg text-[11px] font-medium transition-all cursor-pointer ${
+                    videoSourceType === 'url'
+                      ? 'bg-white text-slate-900 shadow-2xs'
+                      : 'text-slate-500 hover:text-slate-800'
                   }`}
                 >
                   Ссылка (URL)
@@ -370,8 +390,10 @@ export const SetupEpisodeMediaModal: React.FC<SetupEpisodeMediaModalProps> = ({
                 <button
                   type="button"
                   onClick={() => setVideoSourceType('file')}
-                  className={`px-3 py-1 rounded-md font-medium transition-all cursor-pointer ${
-                    videoSourceType === 'file' ? 'bg-white text-slate-900 shadow-xs' : 'text-slate-500'
+                  className={`px-2.5 py-1 rounded-lg text-[11px] font-medium transition-all cursor-pointer ${
+                    videoSourceType === 'file'
+                      ? 'bg-white text-slate-900 shadow-2xs'
+                      : 'text-slate-500 hover:text-slate-800'
                   }`}
                 >
                   Файл с ПК
@@ -381,18 +403,29 @@ export const SetupEpisodeMediaModal: React.FC<SetupEpisodeMediaModalProps> = ({
 
             {videoSourceType === 'url' ? (
               <div className="space-y-2">
-                <input
-                  type="url"
-                  value={videoUrl}
-                  onChange={(e) => setVideoUrl(e.target.value)}
-                  placeholder="https://... .mp4, .m3u8 или ссылка на YouTube..."
-                  className="w-full px-4 py-2.5 rounded-xl border border-slate-200 text-sm focus:outline-hidden focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500 transition-all font-mono"
-                />
+                <div className="relative flex items-center bg-slate-100/70 border border-slate-200/80 rounded-2xl p-1.5 focus-within:ring-2 focus-within:ring-slate-900/10 focus-within:border-slate-400 transition-all">
+                  <input
+                    type="url"
+                    value={videoUrl ?? ''}
+                    onChange={(e) => setVideoUrl(e.target.value)}
+                    placeholder="https://... .mp4, .m3u8 или ссылка на YouTube..."
+                    className="w-full bg-transparent px-3 py-1.5 text-xs text-slate-900 placeholder:text-slate-400 focus:outline-none"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => handlePasteClipboard('video')}
+                    className="px-3 py-1.5 rounded-xl bg-white hover:bg-slate-50 active:scale-95 text-slate-700 text-xs font-medium shadow-2xs border border-slate-200/60 transition-all cursor-pointer flex items-center gap-1.5 shrink-0"
+                  >
+                    <Clipboard className="w-3.5 h-3.5 text-slate-500" />
+                    <span>Вставить</span>
+                  </button>
+                </div>
+
                 {isYouTubeUrl(videoUrl) && (
-                  <div className="p-2.5 rounded-xl bg-red-50 border border-red-200/80 flex items-center gap-2.5 text-xs text-red-700 animate-in fade-in duration-150">
-                    <Youtube className="w-4 h-4 fill-current shrink-0" />
-                    <span className="font-semibold">YouTube видео распознано!</span>
-                    <span className="text-slate-500 text-[11px]">Субтитры можно добавить сейчас или позже прямо в плеере</span>
+                  <div className="p-2.5 rounded-2xl bg-slate-50 border border-slate-200/70 flex items-center gap-2.5 text-xs text-slate-700 animate-in fade-in duration-150">
+                    <Youtube className="w-4 h-4 fill-current text-red-600 shrink-0" />
+                    <span className="font-semibold text-slate-900">YouTube видео распознано</span>
+                    <span className="text-slate-500 text-[11px]">· субтитры можно добавить ниже</span>
                   </div>
                 )}
               </div>
@@ -418,32 +451,34 @@ export const SetupEpisodeMediaModal: React.FC<SetupEpisodeMediaModalProps> = ({
                       handleFilesDrop(e.dataTransfer.files, 'video');
                     }
                   }}
-                  className={`w-full py-5 border-2 border-dashed rounded-2xl flex flex-col items-center justify-center gap-1.5 transition-all cursor-pointer relative ${
+                  className={`w-full py-4 px-3.5 border border-dashed rounded-2xl flex flex-col items-center justify-center gap-1 transition-all cursor-pointer relative ${
                     isDraggingOverVideo
-                      ? 'border-blue-500 bg-blue-50/80 ring-4 ring-blue-500/20 scale-[1.01]'
+                      ? 'border-slate-900 bg-slate-900/5 ring-2 ring-slate-900/10'
                       : localVideoFile 
-                        ? 'border-emerald-400 bg-emerald-50/50 text-emerald-800' 
-                        : 'border-slate-200 hover:border-blue-400 bg-slate-50/50 hover:bg-blue-50/30 text-slate-600'
+                        ? 'border-emerald-500/40 bg-emerald-50/40 text-emerald-900' 
+                        : 'border-slate-300/80 hover:border-slate-400 bg-slate-50/60 hover:bg-slate-100/60 text-slate-600 shadow-2xs'
                   }`}
                 >
                   {isDraggingOverVideo ? (
                     <>
-                      <Upload className="w-6 h-6 text-blue-600 animate-bounce" />
-                      <span className="text-xs font-bold text-blue-700">Отпустите видеофайл здесь!</span>
+                      <Upload className="w-5 h-5 text-slate-900 animate-bounce" />
+                      <span className="text-xs font-semibold text-slate-900">Отпустите видеофайл здесь</span>
                     </>
                   ) : localVideoFile ? (
                     <>
-                      <Check className="w-5 h-5 text-emerald-600" />
-                      <span className="text-xs font-bold text-slate-800 truncate max-w-sm px-2">
-                        {localVideoFile.name}
-                      </span>
-                      <span className="text-[10px] text-emerald-600">Нажмите или перетащите другой файл, чтобы заменить</span>
+                      <div className="flex items-center gap-1.5 text-xs font-semibold text-emerald-900 truncate max-w-sm px-2">
+                        <Check className="w-4 h-4 text-emerald-600 shrink-0" />
+                        <span className="truncate">{localVideoFile.name}</span>
+                      </div>
+                      <span className="text-[11px] text-emerald-700/80">Нажмите для выбора другого файла</span>
                     </>
                   ) : (
                     <>
-                      <Upload className="w-5 h-5 text-slate-400" />
-                      <span className="text-xs font-semibold text-slate-700">Выбрать или перетащить видеофайл (.mp4, .mkv, .webm)</span>
-                      <span className="text-[10px] text-slate-400">Файл воспроизводится локально в браузере (drag & drop поддерживается)</span>
+                      <div className="p-2 rounded-xl bg-white shadow-2xs border border-slate-200/60 text-slate-600 mb-0.5">
+                        <FileVideo className="w-4 h-4" />
+                      </div>
+                      <span className="text-xs font-semibold text-slate-800">Выбрать или перетащить видео (.mp4, .mkv, .webm)</span>
+                      <span className="text-[11px] text-slate-400">Воспроизводится напрямую локально в браузере</span>
                     </>
                   )}
                 </button>
@@ -451,20 +486,20 @@ export const SetupEpisodeMediaModal: React.FC<SetupEpisodeMediaModalProps> = ({
             )}
           </div>
 
-          {/* 2. English Subtitles with full Drag & Drop */}
-          <div className="space-y-3">
+          {/* 2. English Subtitles Section */}
+          <div className="space-y-1.5">
             <div className="flex items-center justify-between">
-              <label className="text-xs font-bold text-slate-800 uppercase tracking-wider flex items-center gap-1.5">
-                <FileText className="w-3.5 h-3.5 text-amber-500" />
-                <span>2. Субтитры на английском (Drag & Drop)</span>
+              <label className="block text-xs font-medium text-slate-600">
+                2. Субтитры на английском
               </label>
-
-              <div className="flex rounded-lg bg-slate-100 p-0.5 text-xs">
+              <div className="p-0.5 bg-slate-100/80 rounded-xl flex border border-slate-200/50">
                 <button
                   type="button"
                   onClick={() => setSubSourceType('file')}
-                  className={`px-3 py-1 rounded-md font-medium transition-all cursor-pointer ${
-                    subSourceType === 'file' ? 'bg-white text-slate-900 shadow-xs' : 'text-slate-500'
+                  className={`px-2.5 py-1 rounded-lg text-[11px] font-medium transition-all cursor-pointer ${
+                    subSourceType === 'file'
+                      ? 'bg-white text-slate-900 shadow-2xs'
+                      : 'text-slate-500 hover:text-slate-800'
                   }`}
                 >
                   Файл (.srt / .vtt)
@@ -472,8 +507,10 @@ export const SetupEpisodeMediaModal: React.FC<SetupEpisodeMediaModalProps> = ({
                 <button
                   type="button"
                   onClick={() => setSubSourceType('url')}
-                  className={`px-3 py-1 rounded-md font-medium transition-all cursor-pointer ${
-                    subSourceType === 'url' ? 'bg-white text-slate-900 shadow-xs' : 'text-slate-500'
+                  className={`px-2.5 py-1 rounded-lg text-[11px] font-medium transition-all cursor-pointer ${
+                    subSourceType === 'url'
+                      ? 'bg-white text-slate-900 shadow-2xs'
+                      : 'text-slate-500 hover:text-slate-800'
                   }`}
                 >
                   Ссылка
@@ -503,72 +540,84 @@ export const SetupEpisodeMediaModal: React.FC<SetupEpisodeMediaModalProps> = ({
                       handleFilesDrop(e.dataTransfer.files, 'sub');
                     }
                   }}
-                  className={`w-full py-5 border-2 border-dashed rounded-2xl flex flex-col items-center justify-center gap-1.5 transition-all cursor-pointer relative ${
+                  className={`w-full py-4 px-3.5 border border-dashed rounded-2xl flex flex-col items-center justify-center gap-1 transition-all cursor-pointer relative ${
                     isDraggingOverSub
-                      ? 'border-amber-500 bg-amber-50/80 ring-4 ring-amber-500/20 scale-[1.01]'
+                      ? 'border-slate-900 bg-slate-900/5 ring-2 ring-slate-900/10'
                       : subtitleFile 
-                        ? 'border-emerald-400 bg-emerald-50/50 text-emerald-800' 
-                        : 'border-slate-200 hover:border-amber-400 bg-slate-50/50 hover:bg-amber-50/30 text-slate-600'
+                        ? 'border-emerald-500/40 bg-emerald-50/40 text-emerald-900' 
+                        : 'border-slate-300/80 hover:border-slate-400 bg-slate-50/60 hover:bg-slate-100/60 text-slate-600 shadow-2xs'
                   }`}
                 >
                   {isDraggingOverSub ? (
                     <>
-                      <Upload className="w-6 h-6 text-amber-600 animate-bounce" />
-                      <span className="text-xs font-bold text-amber-700">Отпустите файл субтитров здесь!</span>
-                      <span className="text-[10px] text-amber-600">Поддерживаются форматы .srt и .vtt</span>
+                      <Upload className="w-5 h-5 text-slate-900 animate-bounce" />
+                      <span className="text-xs font-semibold text-slate-900">Отпустите файл субтитров здесь</span>
                     </>
                   ) : subtitleFile ? (
                     <>
-                      <Check className="w-5 h-5 text-emerald-600" />
-                      <span className="text-xs font-bold text-slate-800 truncate max-w-sm px-2">
-                        {subtitleFile.name}
-                      </span>
+                      <div className="flex items-center gap-1.5 text-xs font-semibold text-emerald-900 truncate max-w-sm px-2">
+                        <Check className="w-4 h-4 text-emerald-600 shrink-0" />
+                        <span className="truncate">{subtitleFile.name}</span>
+                      </div>
                       {subtitleCuesCount !== null && (
-                        <span className="text-[11px] font-semibold text-emerald-600 flex items-center gap-1">
-                          <CheckCircle2 className="w-3 h-3" />
-                          <span>Обнаружено {subtitleCuesCount} фраз для тренировки</span>
+                        <span className="text-[11px] font-medium text-emerald-700 flex items-center gap-1">
+                          <CheckCircle2 className="w-3 h-3 text-emerald-600" />
+                          <span>Распознано {subtitleCuesCount} фраз для тренировки</span>
                         </span>
                       )}
-                      <span className="text-[10px] text-slate-400 mt-0.5">Нажмите или перетащите другой файл, чтобы заменить</span>
+                      <span className="text-[10px] text-slate-400 mt-0.5">Нажмите для выбора другого файла</span>
                     </>
                   ) : (
                     <>
-                      <Upload className="w-5 h-5 text-amber-500" />
-                      <span className="text-xs font-semibold text-slate-700">
-                        Перетащите субтитры сюда (Drag & Drop) или нажмите для выбора
+                      <div className="p-2 rounded-xl bg-white shadow-2xs border border-slate-200/60 text-slate-600 mb-0.5">
+                        <FileText className="w-4 h-4" />
+                      </div>
+                      <span className="text-xs font-semibold text-slate-800">
+                        Перетащите субтитры (.srt / .vtt) или нажмите
                       </span>
-                      <span className="text-[10px] text-slate-400">
-                        Файлы .srt или .vtt — фразы будут автоматически разбиты на упражнения
+                      <span className="text-[11px] text-slate-400">
+                        Фразы будут автоматически разбиты на упражнения
                       </span>
                     </>
                   )}
                 </button>
               </div>
             ) : (
-              <input
-                type="url"
-                value={subtitleUrl}
-                onChange={(e) => setSubtitleUrl(e.target.value)}
-                placeholder="https://example.com/subtitles_en.srt..."
-                className="w-full px-4 py-2.5 rounded-xl border border-slate-200 text-sm focus:outline-hidden focus:ring-2 focus:ring-amber-500/20 focus:border-amber-500 transition-all font-mono"
-              />
+              <div className="relative flex items-center bg-slate-100/70 border border-slate-200/80 rounded-2xl p-1.5 focus-within:ring-2 focus-within:ring-slate-900/10 focus-within:border-slate-400 transition-all">
+                <input
+                  type="url"
+                  value={subtitleUrl ?? ''}
+                  onChange={(e) => setSubtitleUrl(e.target.value)}
+                  placeholder="https://example.com/subtitles_en.srt..."
+                  className="w-full bg-transparent px-3 py-1.5 text-xs text-slate-900 placeholder:text-slate-400 focus:outline-none"
+                />
+                <button
+                  type="button"
+                  onClick={() => handlePasteClipboard('sub')}
+                  className="px-3 py-1.5 rounded-xl bg-white hover:bg-slate-50 active:scale-95 text-slate-700 text-xs font-medium shadow-2xs border border-slate-200/60 transition-all cursor-pointer flex items-center gap-1.5 shrink-0"
+                >
+                  <Clipboard className="w-3.5 h-3.5 text-slate-500" />
+                  <span>Вставить</span>
+                </button>
+              </div>
             )}
           </div>
 
-          {/* Optional Russian Subtitles with Drag & Drop */}
-          <div className="pt-2 border-t border-slate-100">
+          {/* 3. Optional Russian Subtitles */}
+          <div className="pt-2 border-t border-slate-200/40">
             {!showRuSubs ? (
               <button
                 type="button"
                 onClick={() => setShowRuSubs(true)}
-                className="text-xs font-semibold text-blue-600 hover:text-blue-700 transition-colors flex items-center gap-1 cursor-pointer"
+                className="text-xs font-medium text-slate-600 hover:text-slate-900 transition-colors flex items-center gap-1.5 cursor-pointer py-1"
               >
+                <Languages className="w-3.5 h-3.5 text-slate-500" />
                 <span>+ Добавить русские субтитры (для подсказок)</span>
               </button>
             ) : (
-              <div className="space-y-2 animate-in fade-in">
+              <div className="space-y-1.5 animate-in fade-in duration-150">
                 <div className="flex items-center justify-between">
-                  <span className="text-xs font-bold text-slate-700">Русские субтитры (.srt / .vtt)</span>
+                  <span className="text-xs font-medium text-slate-600">Русские субтитры (.srt / .vtt)</span>
                   <button
                     type="button"
                     onClick={() => {
@@ -576,7 +625,7 @@ export const SetupEpisodeMediaModal: React.FC<SetupEpisodeMediaModalProps> = ({
                       setRuSubtitleFile(null);
                       setRuSubtitleUrl('');
                     }}
-                    className="text-[10px] text-slate-400 hover:text-rose-500 transition-colors cursor-pointer"
+                    className="text-[11px] text-slate-400 hover:text-red-600 transition-colors cursor-pointer"
                   >
                     Убрать
                   </button>
@@ -601,16 +650,16 @@ export const SetupEpisodeMediaModal: React.FC<SetupEpisodeMediaModalProps> = ({
                       handleFilesDrop(e.dataTransfer.files, 'ruSub');
                     }
                   }}
-                  className={`w-full py-3 px-3.5 border-2 border-dashed rounded-xl transition-all flex items-center justify-between cursor-pointer ${
+                  className={`w-full py-2.5 px-3.5 border border-dashed rounded-2xl transition-all flex items-center justify-between cursor-pointer ${
                     isDraggingOverRuSub
-                      ? 'border-purple-500 bg-purple-50/80 ring-2 ring-purple-500/20'
+                      ? 'border-slate-900 bg-slate-900/5 ring-2 ring-slate-900/10'
                       : ruSubtitleFile
-                        ? 'border-emerald-300 bg-emerald-50/30 text-emerald-800'
-                        : 'border-slate-200 bg-slate-50/50 hover:bg-slate-100/70 text-slate-700'
+                        ? 'border-emerald-500/40 bg-emerald-50/40 text-emerald-900'
+                        : 'border-slate-300/80 bg-slate-50/60 hover:bg-slate-100/60 text-slate-700 shadow-2xs'
                   }`}
                 >
                   <span className="truncate text-xs font-medium">
-                    {ruSubtitleFile ? ruSubtitleFile.name : 'Перетащите сюда или выберите файл русских субтитров'}
+                    {ruSubtitleFile ? ruSubtitleFile.name : 'Выбрать или перетащить файл русских субтитров'}
                   </span>
                   <Upload className="w-3.5 h-3.5 text-slate-400 shrink-0 ml-2" />
                 </button>
@@ -619,12 +668,13 @@ export const SetupEpisodeMediaModal: React.FC<SetupEpisodeMediaModalProps> = ({
           </div>
         </div>
 
-        {/* Footer */}
-        <div className="px-6 py-4 bg-slate-50 border-t border-slate-100 flex items-center justify-between gap-3 shrink-0">
+        {/* Footer Actions */}
+        <div className="flex items-center justify-between pt-4 border-t border-slate-200/50 shrink-0">
           <button
             type="button"
+            disabled={isProcessing}
             onClick={onClose}
-            className="px-4 py-2 text-xs font-semibold text-slate-500 hover:text-slate-800 transition-colors cursor-pointer"
+            className="px-3.5 py-2 rounded-xl text-xs font-medium text-slate-600 hover:text-slate-900 hover:bg-slate-100 transition-colors cursor-pointer disabled:opacity-50"
           >
             Отмена
           </button>
@@ -633,16 +683,16 @@ export const SetupEpisodeMediaModal: React.FC<SetupEpisodeMediaModalProps> = ({
             type="button"
             onClick={handleSave}
             disabled={isProcessing}
-            className="inline-flex items-center gap-2 px-6 py-2.5 rounded-xl bg-blue-600 hover:bg-blue-500 disabled:opacity-50 text-white font-bold text-xs shadow-md shadow-blue-500/25 active:scale-95 transition-all cursor-pointer"
+            className="px-5 py-2 rounded-xl text-xs font-semibold text-white shadow-md active:scale-95 transition-all cursor-pointer flex items-center gap-2 bg-slate-900 hover:bg-black disabled:opacity-40 disabled:pointer-events-none"
           >
             {isProcessing ? (
               <>
-                <Loader2 className="w-4 h-4 animate-spin" />
+                <Loader2 className="w-3.5 h-3.5 animate-spin" />
                 <span>Обработка...</span>
               </>
             ) : (
               <>
-                <Play className="w-4 h-4 fill-current" />
+                <Play className="w-3.5 h-3.5 fill-current" />
                 <span>Сохранить и запустить</span>
               </>
             )}
