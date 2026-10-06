@@ -487,31 +487,55 @@ async function startServer() {
       try {
         let audioDownloadUrl: string | null = null;
 
-        // Method 1: New high-speed youtube-mp310 API (direct downloadUrl, ~75% cheaper)
-        try {
-          recordRapidApiCall();
-          const rapidRes = await fetch(`https://youtube-mp310.p.rapidapi.com/download/mp3?url=${encodeURIComponent(url)}`, {
-            headers: {
-              'x-rapidapi-host': 'youtube-mp310.p.rapidapi.com',
-              'x-rapidapi-key': RAPID_KEY,
-            },
-            signal: AbortSignal.timeout(6000), // 6s fast timeout for metadata
-          });
+        // Method 1: New high-speed youtube-mp310 API with conservative retry for transient errors & cold conversion
+        for (let metaAttempt = 1; metaAttempt <= 3; metaAttempt++) {
+          const metaStart = Date.now();
+          try {
+            recordRapidApiCall();
+            const rapidRes = await fetch(`https://youtube-mp310.p.rapidapi.com/download/mp3?url=${encodeURIComponent(url)}`, {
+              headers: {
+                'x-rapidapi-host': 'youtube-mp310.p.rapidapi.com',
+                'x-rapidapi-key': RAPID_KEY,
+              },
+              signal: AbortSignal.timeout(20000), // generous 20s timeout for remote cold conversion
+            });
 
-          if (rapidRes.ok) {
-            const rapidData = (await rapidRes.json()) as any;
-            if (rapidData && (rapidData.downloadUrl || rapidData.url || rapidData.link)) {
-              audioDownloadUrl = rapidData.downloadUrl || rapidData.url || rapidData.link;
+            if (rapidRes.ok) {
+              const rapidData = (await rapidRes.json().catch(() => null)) as any;
+              const extractedLink = rapidData?.downloadUrl || rapidData?.url || rapidData?.link || null;
+              if (extractedLink && typeof extractedLink === 'string' && extractedLink.startsWith('http')) {
+                audioDownloadUrl = extractedLink;
+                break;
+              } else {
+                // Provider returned 200 but is still processing in background
+                console.info(`[Server YouTube Audio] youtube-mp310 conversion in progress (attempt ${metaAttempt}/3)...`);
+              }
+            } else {
+              const elapsed = Date.now() - metaStart;
+              console.warn(`[Server YouTube Audio] Host: youtube-mp310, Status: ${rapidRes.status}, Attempt: ${metaAttempt}/3, Elapsed: ${elapsed}ms`);
+              // Permanent errors (invalid video, unauthenticated, forbidden, not found) -> do not retry
+              if ([400, 401, 403, 404].includes(rapidRes.status)) {
+                break;
+              }
+              if (rapidRes.status === 429) {
+                const retryAfter = Number(rapidRes.headers.get('retry-after')) || 2;
+                await new Promise(r => setTimeout(r, Math.min(Math.max(retryAfter, 1) * 1000, 5000)));
+                continue;
+              }
             }
+          } catch (mp310Err: any) {
+            console.warn(`[Server YouTube Audio] youtube-mp310 attempt ${metaAttempt}/3 error:`, mp310Err?.message);
           }
-        } catch (mp310Err: any) {
-          console.warn('youtube-mp310 request error:', mp310Err?.message);
+          if (!audioDownloadUrl && metaAttempt < 3) {
+            const delay = metaAttempt * 1500;
+            await new Promise(r => setTimeout(r, delay));
+          }
         }
 
-        // Method 2 (Fallback): Legacy youtube-mp36 polling if youtube-mp310 did not respond
+        // Method 2 (Fallback): Legacy youtube-mp36 (only if youtube-mp310 failed and key is subscribed)
         if (!audioDownloadUrl && canUseRapidApi()) {
           const RAPID_HOST = 'youtube-mp36.p.rapidapi.com';
-          for (let attempt = 0; attempt < 8; attempt++) {
+          for (let attempt = 0; attempt < 4; attempt++) {
             try {
               recordRapidApiCall();
               const rapidRes = await fetch(`https://${RAPID_HOST}/dl?id=${videoId}`, {
@@ -521,11 +545,16 @@ async function startServer() {
                   'x-rapidapi-host': RAPID_HOST,
                   'x-rapidapi-ua': 'RapidAPI-Playground',
                 },
-                signal: AbortSignal.timeout(4000),
+                signal: AbortSignal.timeout(10000),
               });
 
+              if (rapidRes.status === 401 || rapidRes.status === 403) {
+                // Not subscribed or unauthorized -> stop immediately, do not loop
+                break;
+              }
+
               if (rapidRes.ok) {
-                const rapidData = (await rapidRes.json()) as any;
+                const rapidData = (await rapidRes.json().catch(() => null)) as any;
                 if (rapidData && (rapidData.status === 'ok' || rapidData.link) && rapidData.link) {
                   audioDownloadUrl = rapidData.link;
                   break;
@@ -534,51 +563,62 @@ async function startServer() {
             } catch (e: any) {
               console.warn(`RapidAPI attempt ${attempt + 1} warning:`, e?.message);
             }
-            await new Promise(r => setTimeout(r, 500));
+            if (!audioDownloadUrl && attempt < 3) {
+              await new Promise(r => setTimeout(r, 1200));
+            }
           }
         }
 
+        // Stream directly to client with zero-buffer latency + parallel disk cache (with retry on cold conversion)
         if (audioDownloadUrl) {
-          try {
-            // Stream directly to client with zero-buffer latency + parallel disk cache
-            const audioFetch = await fetch(audioDownloadUrl, {
-              headers: {
-                'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36',
-              },
-              signal: AbortSignal.timeout(60000),
-            });
-
-            if (audioFetch.ok && audioFetch.body) {
-              res.setHeader('Content-Type', 'audio/mpeg');
-              res.setHeader('Access-Control-Allow-Origin', '*');
-              res.setHeader('Cache-Control', 'public, max-age=86400');
-
-              const nodeStream = Readable.fromWeb(audioFetch.body as any);
-              const tempMp3Path = path.join(cacheDir, `${videoId}.tmp.mp3`);
-              const fileStream = fs.createWriteStream(tempMp3Path);
-
-              nodeStream.pipe(res);
-              nodeStream.pipe(fileStream);
-
-              fileStream.on('finish', () => {
-                try {
-                  if (fs.existsSync(tempMp3Path) && fs.statSync(tempMp3Path).size > 1000) {
-                    fs.renameSync(tempMp3Path, mp3Path);
-                  }
-                } catch {}
+          for (let streamAttempt = 1; streamAttempt <= 3; streamAttempt++) {
+            const streamStart = Date.now();
+            try {
+              const audioFetch = await fetch(audioDownloadUrl, {
+                headers: {
+                  'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36',
+                  'Accept': '*/*',
+                },
+                signal: AbortSignal.timeout(45000),
               });
 
-              fileStream.on('error', (e) => {
-                console.warn('Cache write stream warning:', e?.message);
-              });
+              if (audioFetch.ok && audioFetch.body) {
+                res.setHeader('Content-Type', 'audio/mpeg');
+                res.setHeader('Access-Control-Allow-Origin', '*');
+                res.setHeader('Cache-Control', 'public, max-age=86400');
 
-              return;
+                const nodeStream = Readable.fromWeb(audioFetch.body as any);
+                const tempMp3Path = path.join(cacheDir, `${videoId}.tmp.mp3`);
+                const fileStream = fs.createWriteStream(tempMp3Path);
+
+                nodeStream.pipe(res);
+                nodeStream.pipe(fileStream);
+
+                fileStream.on('finish', () => {
+                  try {
+                    if (fs.existsSync(tempMp3Path) && fs.statSync(tempMp3Path).size > 1000) {
+                      fs.renameSync(tempMp3Path, mp3Path);
+                    }
+                  } catch {}
+                });
+
+                fileStream.on('error', (e) => {
+                  console.warn('Cache write stream warning:', e?.message);
+                });
+
+                return;
+              } else {
+                const elapsed = Date.now() - streamStart;
+                console.warn(`[Server Audio Stream] Provider status ${audioFetch.status}, Attempt: ${streamAttempt}/3, Elapsed: ${elapsed}ms`);
+                if (audioFetch.status === 404) break;
+              }
+            } catch (audioFetchErr: any) {
+              console.warn(`[Server Audio Stream] Attempt ${streamAttempt}/3 error:`, audioFetchErr?.message);
             }
-          } catch (audioFetchErr: any) {
-            console.warn('Audio buffer fetch error, redirecting to stream link:', audioFetchErr?.message);
-            if (!res.headersSent) {
-              res.setHeader('Access-Control-Allow-Origin', '*');
-              return res.redirect(302, audioDownloadUrl);
+
+            if (streamAttempt < 3) {
+              const delay = streamAttempt * 1500;
+              await new Promise(r => setTimeout(r, delay));
             }
           }
         }

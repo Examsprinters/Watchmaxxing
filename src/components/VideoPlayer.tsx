@@ -178,10 +178,23 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
 
   // Explicit tracking for active phrase replay (both 1.0x and 0.75x slow repeat)
   const isReplayingCueRef = useRef<boolean>(false);
+  const isReinforcementReplayRef = useRef<boolean>(false);
+  const isSeekingToReplayStartRef = useRef<boolean>(false);
+  const hasAdvancedCurrentSegmentRef = useRef<boolean>(false);
   const isTransitioningRef = useRef<boolean>(false);
   const replayStartTimeRef = useRef<number>(0);
   const replayEndTimeRef = useRef<number>(0);
   const replayStartedAtRef = useRef<number>(0);
+  const autoAdvanceTimerRef = useRef<NodeJS.Timeout | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (autoAdvanceTimerRef.current) {
+        clearTimeout(autoAdvanceTimerRef.current);
+        autoAdvanceTimerRef.current = null;
+      }
+    };
+  }, []);
 
   // Secondary Subtitle Track State (Russian)
   const [localRussianSegments, setLocalRussianSegments] = useState<DictationSegment[]>(() => {
@@ -840,6 +853,15 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
     }
     setShowCheckmark(false);
     setIsReinforcementReplay(false);
+    isReinforcementReplayRef.current = false;
+    isReplayingCueRef.current = false;
+    isSeekingToReplayStartRef.current = false;
+    hasAdvancedCurrentSegmentRef.current = false;
+    isTransitioningRef.current = false;
+    if (autoAdvanceTimerRef.current) {
+      clearTimeout(autoAdvanceTimerRef.current);
+      autoAdvanceTimerRef.current = null;
+    }
 
     const targetStartTime = Math.max(0, seg.startTime + subtitleOffset);
     const targetEndTime = seg.endTime + subtitleOffset;
@@ -983,7 +1005,13 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
       setShowPracticeOverlay(true);
       setShowCheckmark(false);
       setIsReinforcementReplay(false);
+      isReinforcementReplayRef.current = false;
       isReplayingCueRef.current = false;
+      isSeekingToReplayStartRef.current = false;
+      if (autoAdvanceTimerRef.current) {
+        clearTimeout(autoAdvanceTimerRef.current);
+        autoAdvanceTimerRef.current = null;
+      }
       focusWordOrTextInput();
 
       setSyncFeedbackBadge('Режим диктанта: ввод фразы');
@@ -993,7 +1021,13 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
       setShowPracticeOverlay(false);
       setShowCheckmark(false);
       setIsReinforcementReplay(false);
+      isReinforcementReplayRef.current = false;
       isReplayingCueRef.current = false;
+      isSeekingToReplayStartRef.current = false;
+      if (autoAdvanceTimerRef.current) {
+        clearTimeout(autoAdvanceTimerRef.current);
+        autoAdvanceTimerRef.current = null;
+      }
 
       // 2. Restore only selected subtitle tracks
       const restoreEn = (selectedSubtracksRef.current.en ?? false) && segments.length > 0;
@@ -1035,6 +1069,12 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
   // Robust pause helper: pauses video, restores regular playbackSpeed (reverting 0.75x), shows boxes, and focuses input
   const pauseAtCueEnd = useCallback((targetEndTime: number) => {
     isReplayingCueRef.current = false;
+    isReinforcementReplayRef.current = false;
+    isSeekingToReplayStartRef.current = false;
+    if (autoAdvanceTimerRef.current) {
+      clearTimeout(autoAdvanceTimerRef.current);
+      autoAdvanceTimerRef.current = null;
+    }
 
     if (isYouTube) {
       if (ytPlayerRef.current && isYtReadyRef.current) {
@@ -1069,11 +1109,19 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
   const replayCurrentCue = useCallback((speed = 1.0) => {
     if (!activeSegment) return;
 
+    if (autoAdvanceTimerRef.current) {
+      clearTimeout(autoAdvanceTimerRef.current);
+      autoAdvanceTimerRef.current = null;
+    }
+
     setReplaysCount(prev => prev + 1);
     // In practice mode, keep the word boxes/squares visible during replay so user can follow along
     setShowPracticeOverlay(true);
     setShowCheckmark(false);
     setIsReinforcementReplay(false);
+    isReinforcementReplayRef.current = false;
+    hasAdvancedCurrentSegmentRef.current = false;
+    isTransitioningRef.current = false;
     // DO NOT CLEAR wordInputs, activeWordIndex, revealedWordIndices or userInput!
 
     const targetStartTime = Math.max(0, activeSegment.startTime + subtitleOffset);
@@ -1083,6 +1131,7 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
     replayStartTimeRef.current = targetStartTime;
     replayEndTimeRef.current = targetEndTime;
     replayStartedAtRef.current = Date.now();
+    isSeekingToReplayStartRef.current = true;
 
     if (isYouTube) {
       if (ytPlayerRef.current && isYtReadyRef.current) {
@@ -1101,7 +1150,9 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
     video.playbackRate = speed;
     video.currentTime = targetStartTime;
     setCurrentTime(targetStartTime);
-    video.play().then(() => setIsPlaying(true)).catch(console.warn);
+    video.play().then(() => {
+      if (!video.paused) setIsPlaying(true);
+    }).catch(console.warn);
   }, [activeSegment, subtitleOffset, isYouTube]);
 
   // Keep video time in sync if activeSegmentIndex changes externally
@@ -1121,6 +1172,15 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
       setShowPracticeOverlay(false);
       setShowCheckmark(false);
       setIsReinforcementReplay(false);
+      isReinforcementReplayRef.current = false;
+      isReplayingCueRef.current = false;
+      isSeekingToReplayStartRef.current = false;
+      hasAdvancedCurrentSegmentRef.current = false;
+      isTransitioningRef.current = false;
+      if (autoAdvanceTimerRef.current) {
+        clearTimeout(autoAdvanceTimerRef.current);
+        autoAdvanceTimerRef.current = null;
+      }
 
       const targetSeg = segments[activeSegmentIndex];
       const video = videoRef.current;
@@ -1727,64 +1787,109 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
           const cueStartTime = activeSegment.startTime + subtitleOffset;
           const minPlayDuration = Math.min(0.2, Math.max(0.05, (activeSegment.endTime - activeSegment.startTime) * 0.4));
 
-          // In practice mode during free playback/seeking: if current time is outside the current active cue boundaries, sync active cue to current playback position
-          if (playerMode === 'practice' && !isReplayingCueRef.current && segments.length > 0) {
+          // 1. If actively transitioning to another segment, ignore boundary checks until new segment begins
+          if (isTransitioningRef.current) {
+            animId = requestAnimationFrame(checkCueBoundary);
+            return;
+          }
+
+          // 2. REPLAY / REINFORCEMENT REPLAY COMPLETION CHECK
+          if (isReplayingCueRef.current || isReinforcementReplayRef.current) {
+            // Guard while seeking back to targetStartTime of the replay
+            if (isSeekingToReplayStartRef.current) {
+              const arrivedAtStart = Math.abs(time - replayStartTimeRef.current) <= 0.4 || time <= (cueStartTime + 0.2);
+              if (arrivedAtStart) {
+                isSeekingToReplayStartRef.current = false;
+              } else {
+                if (Date.now() - replayStartedAtRef.current < 1500) {
+                  animId = requestAnimationFrame(checkCueBoundary);
+                  return;
+                }
+                isSeekingToReplayStartRef.current = false;
+              }
+            }
+
+            // Check if replay reached the end of the segment
+            if (time >= replayEndTimeRef.current || time >= effectiveEndTime) {
+              if (isReinforcementReplayRef.current) {
+                // Reinforcement replay completed -> advance to next segment EXACTLY ONCE
+                if (hasAdvancedCurrentSegmentRef.current) {
+                  animId = requestAnimationFrame(checkCueBoundary);
+                  return;
+                }
+                hasAdvancedCurrentSegmentRef.current = true;
+                isTransitioningRef.current = true;
+
+                isReplayingCueRef.current = false;
+                isReinforcementReplayRef.current = false;
+                setIsReinforcementReplay(false);
+                setShowCheckmark(false);
+
+                onAdvanceNextSegment();
+
+                if (activeSegmentIndex < segments.length - 1) {
+                  playCue(activeSegmentIndex + 1, playbackSpeed, true);
+                } else {
+                  pauseAtCueEnd(effectiveEndTime);
+                  setShowPracticeOverlay(true);
+                  focusWordOrTextInput();
+                }
+                animId = requestAnimationFrame(checkCueBoundary);
+                return;
+              } else {
+                // Manual replay completed -> pause cleanly at cue boundary, do NOT advance
+                isReplayingCueRef.current = false;
+                pauseAtCueEnd(effectiveEndTime);
+                animId = requestAnimationFrame(checkCueBoundary);
+                return;
+              }
+            }
+
+            // While replaying, NEVER execute anti-drift or outside-cue logic
+            animId = requestAnimationFrame(checkCueBoundary);
+            return;
+          }
+
+          // 3. In practice mode during free playback/seeking: if current time is outside active cue boundaries
+          if (playerMode === 'practice' && !isReplayingCueRef.current && !isReinforcementReplayRef.current && segments.length > 0) {
             if (time < (cueStartTime - 0.6) || time > (effectiveEndTime + 0.6)) {
               const matchingIndex = segments.findIndex(
                 s => time >= (s.startTime + subtitleOffset - 0.1) && time <= (s.endTime + subtitleOffset + 0.2)
               );
               if (matchingIndex !== -1 && matchingIndex !== activeSegmentIndex) {
                 onSelectSegment(matchingIndex);
+                animId = requestAnimationFrame(checkCueBoundary);
                 return;
               }
             }
           }
 
-          // 1. REPLAY COMPLETION CHECK (handles repeat at 0.75x, 1.0x, Tab, R, etc.)
-          if (isReplayingCueRef.current) {
-            const elapsedSinceReplay = Date.now() - replayStartedAtRef.current;
-            const isStillSeekingBack = elapsedSinceReplay < 350 && time > replayStartTimeRef.current + 0.3;
-
-            if (!isStillSeekingBack && (time >= replayEndTimeRef.current || time >= effectiveEndTime)) {
-              pauseAtCueEnd(effectiveEndTime);
-              return;
-            }
-          }
-
-          // Guard against false triggers while video is seeking to the start of the cue
+          // 4. Initial segment playback boundary in practice mode
           if (time >= effectiveEndTime && time > cueStartTime + minPlayDuration) {
-            // Reinforcement replay finished -> seamless transition into next phrase playback & dictation
-            if (isReinforcementReplay) {
-              setIsReinforcementReplay(false);
-              setShowCheckmark(false);
-              onAdvanceNextSegment();
+            // Completed segment review: when rewinding to an already completed phrase, seamlessly continue watching
+            if (isCurrentSegmentCompleted && skipCompletedOnRewind && !isReplayingCueRef.current && !isReinforcementReplayRef.current) {
+              if (hasAdvancedCurrentSegmentRef.current) {
+                animId = requestAnimationFrame(checkCueBoundary);
+                return;
+              }
+              hasAdvancedCurrentSegmentRef.current = true;
+              isTransitioningRef.current = true;
 
+              onAdvanceNextSegment();
               if (activeSegmentIndex < segments.length - 1) {
-                playCue(activeSegmentIndex + 1);
+                playCue(activeSegmentIndex + 1, playbackSpeed, true);
               } else {
                 setShowPracticeOverlay(true);
                 focusWordOrTextInput();
               }
+              animId = requestAnimationFrame(checkCueBoundary);
               return;
             }
 
-            if (isTransitioningRef.current) return;
-
-            // Completed segment review: when rewinding to an already completed phrase, seamlessly continue watching without stopping!
-            if (isCurrentSegmentCompleted && skipCompletedOnRewind && !isReplayingCueRef.current && !isReinforcementReplay) {
-              onAdvanceNextSegment();
-              if (activeSegmentIndex < segments.length - 1) {
-                playCue(activeSegmentIndex + 1);
-              } else {
-                setShowPracticeOverlay(true);
-                focusWordOrTextInput();
-              }
-              return;
-            }
-
-            // Auto-pause in practice mode -> ALWAYS pause when segment finishes playing so user can type
-            if ((playerMode === 'practice' || isReplayingCueRef.current) && autoPauseEnabled) {
+            // Normal practice mode -> pause video so user can type
+            if (playerMode === 'practice' && autoPauseEnabled) {
               pauseAtCueEnd(effectiveEndTime);
+              animId = requestAnimationFrame(checkCueBoundary);
               return;
             }
           }
@@ -1817,64 +1922,19 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
     subtitleOffset,
     onAdvanceNextSegment, 
     onSelectSegment,
+    playCue,
+    playbackSpeed,
     pauseAtCueEnd,
     isCurrentSegmentCompleted,
     skipCompletedOnRewind,
-    isYouTube
+    isYouTube,
+    focusWordOrTextInput
   ]);
 
-  // Dual-protection timeupdate handler for video element
+  // Time update handler for video element to keep UI progress in sync
   const handleVideoTimeUpdate = (e: React.SyntheticEvent<HTMLVideoElement>) => {
     const curTime = e.currentTarget.currentTime;
     setCurrentTime(curTime);
-
-    if (activeSegment && !e.currentTarget.paused) {
-      const effectiveEndTime = activeSegment.endTime + subtitleOffset;
-      const cueStartTime = activeSegment.startTime + subtitleOffset;
-      const minPlayDuration = Math.min(0.2, Math.max(0.05, (activeSegment.endTime - activeSegment.startTime) * 0.4));
-
-      if (isReplayingCueRef.current) {
-        const elapsedSinceReplay = Date.now() - replayStartedAtRef.current;
-        const isStillSeekingBack = elapsedSinceReplay < 350 && curTime > replayStartTimeRef.current + 0.3;
-        if (!e.currentTarget.seeking && !isStillSeekingBack && (curTime >= replayEndTimeRef.current || curTime >= effectiveEndTime)) {
-          pauseAtCueEnd(effectiveEndTime);
-          return;
-        }
-      }
-
-      if (!e.currentTarget.seeking && curTime >= effectiveEndTime && curTime > cueStartTime + minPlayDuration) {
-        if (isReinforcementReplay) {
-          setIsReinforcementReplay(false);
-          setShowCheckmark(false);
-          onAdvanceNextSegment();
-
-          if (activeSegmentIndex < segments.length - 1) {
-            playCue(activeSegmentIndex + 1);
-          } else {
-            setShowPracticeOverlay(true);
-            focusWordOrTextInput();
-          }
-          return;
-        }
-
-        if (isTransitioningRef.current) return;
-
-        if (isCurrentSegmentCompleted && skipCompletedOnRewind && !isReplayingCueRef.current && !isReinforcementReplay) {
-          onAdvanceNextSegment();
-          if (activeSegmentIndex < segments.length - 1) {
-            playCue(activeSegmentIndex + 1);
-          } else {
-            setShowPracticeOverlay(true);
-            focusWordOrTextInput();
-          }
-          return;
-        }
-
-        if ((playerMode === 'practice' || isReplayingCueRef.current) && autoPauseEnabled && !isReinforcementReplay) {
-          pauseAtCueEnd(effectiveEndTime);
-        }
-      }
-    }
   };
 
   // Timeline Scrubber Calculations
@@ -1950,9 +2010,25 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
       
       // When all words are correct, turn on replay to reinforce hearing
       if (replayAfterCorrect || forceReplay) {
+        if (autoAdvanceTimerRef.current) {
+          clearTimeout(autoAdvanceTimerRef.current);
+          autoAdvanceTimerRef.current = null;
+        }
+
         setIsReinforcementReplay(true);
+        isReinforcementReplayRef.current = true;
+        isReplayingCueRef.current = true;
+        hasAdvancedCurrentSegmentRef.current = false;
+        isTransitioningRef.current = false;
 
         const startTarget = Math.max(0, activeSegment.startTime + subtitleOffset);
+        const targetEndTime = activeSegment.endTime + subtitleOffset;
+
+        replayStartTimeRef.current = startTarget;
+        replayEndTimeRef.current = targetEndTime;
+        replayStartedAtRef.current = Date.now();
+        isSeekingToReplayStartRef.current = true;
+
         if (isYouTube) {
           ytPlayerRef.current?.seekTo(startTarget, true);
           ytPlayerRef.current?.playVideo();
@@ -1961,23 +2037,36 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
           const video = videoRef.current;
           if (video) {
             video.currentTime = startTarget;
-            video.play().then(() => setIsPlaying(true)).catch(console.warn);
+            video.play().then(() => {
+              if (!video.paused) setIsPlaying(true);
+            }).catch(console.warn);
           }
         }
       } else {
         // Without replay: show celebration badge briefly, then auto-advance to next phrase for dictation
         setIsReinforcementReplay(false);
-        const timer = setTimeout(() => {
+        isReinforcementReplayRef.current = false;
+        isReplayingCueRef.current = false;
+
+        if (autoAdvanceTimerRef.current) {
+          clearTimeout(autoAdvanceTimerRef.current);
+        }
+        autoAdvanceTimerRef.current = setTimeout(() => {
+          autoAdvanceTimerRef.current = null;
           setShowCheckmark(false);
+          if (hasAdvancedCurrentSegmentRef.current) return;
+          hasAdvancedCurrentSegmentRef.current = true;
+          isTransitioningRef.current = true;
+
           onAdvanceNextSegment();
 
           if (activeSegmentIndex < segments.length - 1) {
-            playCue(activeSegmentIndex + 1);
+            playCue(activeSegmentIndex + 1, playbackSpeed, true);
           } else {
             setShowPracticeOverlay(true);
+            focusWordOrTextInput();
           }
         }, 800);
-        return () => clearTimeout(timer);
       }
     }
   }, [
@@ -1994,7 +2083,11 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
     segments, 
     subtitleOffset, 
     onAdvanceNextSegment, 
-    onSelectSegment
+    onSelectSegment,
+    playCue,
+    playbackSpeed,
+    focusWordOrTextInput,
+    isYouTube
   ]);
 
   // Check if ALL words in the current phrase are correct/green (from voice, typing, hints or all together!)
@@ -2587,7 +2680,15 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
     const prevIdx = curIdx - 1;
     setShowCheckmark(false);
     setIsReinforcementReplay(false);
+    isReinforcementReplayRef.current = false;
     isReplayingCueRef.current = false;
+    isSeekingToReplayStartRef.current = false;
+    hasAdvancedCurrentSegmentRef.current = false;
+    isTransitioningRef.current = false;
+    if (autoAdvanceTimerRef.current) {
+      clearTimeout(autoAdvanceTimerRef.current);
+      autoAdvanceTimerRef.current = null;
+    }
     playCue(prevIdx, playbackSpeed, true);
   }, [segments, activeSegmentIndex, playCue, playbackSpeed]);
 
@@ -2595,7 +2696,15 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
   const handleSkipOrContinue = useCallback(() => {
     setShowCheckmark(false);
     setIsReinforcementReplay(false);
+    isReinforcementReplayRef.current = false;
     isReplayingCueRef.current = false;
+    isSeekingToReplayStartRef.current = false;
+    hasAdvancedCurrentSegmentRef.current = false;
+    isTransitioningRef.current = false;
+    if (autoAdvanceTimerRef.current) {
+      clearTimeout(autoAdvanceTimerRef.current);
+      autoAdvanceTimerRef.current = null;
+    }
     jumpNextCue();
   }, [jumpNextCue]);
 

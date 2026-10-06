@@ -6,6 +6,17 @@ import { YoutubeTranscript } from 'youtube-transcript';
 dotenv.config();
 
 const app = express();
+
+app.use((req, res, next) => {
+  res.header('Access-Control-Allow-Origin', '*');
+  res.header('Access-Control-Allow-Methods', 'GET, POST, PUT, DELETE, OPTIONS');
+  res.header('Access-Control-Allow-Headers', 'Origin, X-Requested-With, Content-Type, Accept, Authorization');
+  if (req.method === 'OPTIONS') {
+    return res.sendStatus(200);
+  }
+  next();
+});
+
 app.use('/api/deepgram/transcribe', express.raw({ type: '*/*', limit: '100mb' }));
 app.use(express.json({ limit: '10mb' }));
 
@@ -300,31 +311,54 @@ app.all('/api/youtube/audio', async (req, res) => {
     try {
       let audioDownloadUrl: string | null = null;
 
-      // Method 1: New high-speed youtube-mp310 API (~75% cheaper, direct downloadUrl)
-      try {
-        const targetUrl = `https://www.youtube.com/watch?v=${videoId}`;
-        const rapidRes = await fetch(`https://youtube-mp310.p.rapidapi.com/download/mp3?url=${encodeURIComponent(targetUrl)}`, {
-          headers: {
-            'x-rapidapi-host': 'youtube-mp310.p.rapidapi.com',
-            'x-rapidapi-key': RAPID_KEY,
-          },
-          signal: AbortSignal.timeout(10000),
-        });
+      // Method 1: youtube-mp310 API with conservative retry for transient errors & cold conversion
+      const targetUrl = `https://www.youtube.com/watch?v=${videoId}`;
+      for (let metaAttempt = 1; metaAttempt <= 3; metaAttempt++) {
+        const metaStart = Date.now();
+        try {
+          const rapidRes = await fetch(`https://youtube-mp310.p.rapidapi.com/download/mp3?url=${encodeURIComponent(targetUrl)}`, {
+            headers: {
+              'x-rapidapi-host': 'youtube-mp310.p.rapidapi.com',
+              'x-rapidapi-key': RAPID_KEY,
+            },
+            signal: AbortSignal.timeout(20000),
+          });
 
-        if (rapidRes.ok) {
-          const rapidData = (await rapidRes.json()) as any;
-          if (rapidData && (rapidData.downloadUrl || rapidData.url || rapidData.link)) {
-            audioDownloadUrl = rapidData.downloadUrl || rapidData.url || rapidData.link;
+          if (rapidRes.ok) {
+            const rapidData = (await rapidRes.json().catch(() => null)) as any;
+            const extractedLink = rapidData?.downloadUrl || rapidData?.url || rapidData?.link || null;
+            if (extractedLink && typeof extractedLink === 'string' && extractedLink.startsWith('http')) {
+              audioDownloadUrl = extractedLink;
+              break;
+            } else {
+              console.info(`[YouTube Audio] youtube-mp310 conversion in progress (attempt ${metaAttempt}/3)...`);
+            }
+          } else {
+            const elapsed = Date.now() - metaStart;
+            console.warn(`[YouTube Audio] Host: youtube-mp310, Status: ${rapidRes.status}, Attempt: ${metaAttempt}/3, Elapsed: ${elapsed}ms`);
+            // Permanent errors (400, 401, 403, 404) -> do not retry
+            if ([400, 401, 403, 404].includes(rapidRes.status)) {
+              break;
+            }
+            if (rapidRes.status === 429) {
+              const retryAfter = Number(rapidRes.headers.get('retry-after')) || 2;
+              await new Promise(r => setTimeout(r, Math.min(Math.max(retryAfter, 1) * 1000, 5000)));
+              continue;
+            }
           }
+        } catch (mp310Err: any) {
+          console.warn(`[YouTube Audio] Host: youtube-mp310, Attempt: ${metaAttempt}/3, Error: ${mp310Err?.message}`);
         }
-      } catch (mp310Err: any) {
-        console.warn('Vercel youtube-mp310 error:', mp310Err?.message);
+        if (!audioDownloadUrl && metaAttempt < 3) {
+          const delay = metaAttempt * 1500;
+          await new Promise(r => setTimeout(r, delay));
+        }
       }
 
-      // Method 2 (Fallback): Legacy youtube-mp36 polling if youtube-mp310 did not respond
+      // Method 2 (Fallback): Legacy youtube-mp36 (only if youtube-mp310 did not respond and host is subscribed)
       if (!audioDownloadUrl) {
         const RAPID_HOST = 'youtube-mp36.p.rapidapi.com';
-        for (let attempt = 0; attempt < 8; attempt++) {
+        for (let attempt = 0; attempt < 4; attempt++) {
           try {
             const rapidRes = await fetch(`https://${RAPID_HOST}/dl?id=${videoId}`, {
               headers: {
@@ -333,40 +367,61 @@ app.all('/api/youtube/audio', async (req, res) => {
                 'x-rapidapi-host': RAPID_HOST,
                 'x-rapidapi-ua': 'RapidAPI-Playground',
               },
-              signal: AbortSignal.timeout(5000),
+              signal: AbortSignal.timeout(10000),
             });
 
+            if (rapidRes.status === 401 || rapidRes.status === 403) {
+              // Not subscribed or unauthorized -> stop immediately, do not loop
+              break;
+            }
+
             if (rapidRes.ok) {
-              const rapidData = (await rapidRes.json()) as any;
+              const rapidData = (await rapidRes.json().catch(() => null)) as any;
               if (rapidData && (rapidData.status === 'ok' || rapidData.link) && rapidData.link) {
                 audioDownloadUrl = rapidData.link;
                 break;
               }
             }
           } catch {}
-          await new Promise(r => setTimeout(r, 500));
+          if (!audioDownloadUrl && attempt < 3) {
+            await new Promise(r => setTimeout(r, 1200));
+          }
         }
       }
 
+      // Fetch and stream audio with automatic retry on cold conversion (502 / 504 / timeout)
       if (audioDownloadUrl) {
-        try {
-          const audioFetch = await fetch(audioDownloadUrl, {
-            headers: {
-              'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36',
-            },
-            signal: AbortSignal.timeout(45000),
-          });
-          if (audioFetch.ok && audioFetch.body) {
-            res.setHeader('Content-Type', 'audio/mpeg');
-            res.setHeader('Access-Control-Allow-Origin', '*');
-            res.setHeader('Cache-Control', 'public, max-age=86400');
-            return Readable.fromWeb(audioFetch.body as any).pipe(res);
-          }
-        } catch {}
+        for (let streamAttempt = 1; streamAttempt <= 3; streamAttempt++) {
+          const streamStart = Date.now();
+          try {
+            const audioFetch = await fetch(audioDownloadUrl, {
+              headers: {
+                'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36',
+                'Accept': '*/*',
+              },
+              signal: AbortSignal.timeout(35000),
+            });
 
-        // Fallback: Redirect browser directly to audio download link
-        res.setHeader('Access-Control-Allow-Origin', '*');
-        return res.redirect(302, audioDownloadUrl);
+            if (audioFetch.ok && audioFetch.body) {
+              res.setHeader('Content-Type', 'audio/mpeg');
+              res.setHeader('Access-Control-Allow-Origin', '*');
+              res.setHeader('Cache-Control', 'public, max-age=86400');
+              return Readable.fromWeb(audioFetch.body as any).pipe(res);
+            } else {
+              const elapsed = Date.now() - streamStart;
+              console.warn(`[Audio Stream] Provider returned ${audioFetch.status}, Attempt: ${streamAttempt}/3, Elapsed: ${elapsed}ms`);
+              if (audioFetch.status === 404) break;
+            }
+          } catch (streamErr: any) {
+            console.warn(`[Audio Stream] Attempt ${streamAttempt}/3 error: ${streamErr?.message}`);
+          }
+
+          if (streamAttempt < 3) {
+            // Cold conversion is processing in background upstream; wait before retrying
+            const delay = streamAttempt * 1500;
+            await new Promise(r => setTimeout(r, delay));
+          }
+        }
       }
     } catch (rapidErr: any) {
       console.warn('Vercel RapidAPI audio error:', rapidErr?.message);
@@ -693,47 +748,76 @@ app.post('/api/deepgram/transcribe', async (req, res) => {
     // Direct audio URL via JSON payload
     let targetAudioUrl = parsedBody?.audioUrl || null;
 
-    // If no buffer and no direct audioUrl, but videoId is present: extract audio link via RapidAPI
+    // If no buffer and no direct audioUrl, but videoId is present: extract audio link via RapidAPI with retry
     if (!audioBuffer && !targetAudioUrl && videoId) {
       const RAPID_KEY = (process.env.RAPIDAPI_KEY || '').trim().replace(/^["']|["']$/g, '');
       if (RAPID_KEY) {
-        try {
-          const ytUrl = `https://www.youtube.com/watch?v=${videoId}`;
-          // 1. Try youtube-mp310 (primary)
-          const rapidRes = await fetch(`https://youtube-mp310.p.rapidapi.com/download/mp3?url=${encodeURIComponent(ytUrl)}`, {
-            headers: {
-              'x-rapidapi-host': 'youtube-mp310.p.rapidapi.com',
-              'x-rapidapi-key': RAPID_KEY,
-            },
-            signal: AbortSignal.timeout(10000),
-          });
+        const ytUrl = `https://www.youtube.com/watch?v=${videoId}`;
+        for (let attempt = 1; attempt <= 3; attempt++) {
+          const t0 = Date.now();
+          try {
+            const rapidRes = await fetch(`https://youtube-mp310.p.rapidapi.com/download/mp3?url=${encodeURIComponent(ytUrl)}`, {
+              headers: {
+                'x-rapidapi-host': 'youtube-mp310.p.rapidapi.com',
+                'x-rapidapi-key': RAPID_KEY,
+              },
+              signal: AbortSignal.timeout(20000),
+            });
 
-          if (rapidRes.ok) {
-            const rapidData = (await rapidRes.json()) as any;
-            targetAudioUrl = rapidData?.downloadUrl || rapidData?.url || rapidData?.link || null;
+            if (rapidRes.ok) {
+              const rapidData = (await rapidRes.json().catch(() => null)) as any;
+              const extracted = rapidData?.downloadUrl || rapidData?.url || rapidData?.link || null;
+              if (extracted && typeof extracted === 'string' && extracted.startsWith('http')) {
+                targetAudioUrl = extracted;
+                break;
+              }
+            } else {
+              const elapsed = Date.now() - t0;
+              console.warn(`[Deepgram Audio Resolve] RapidAPI returned ${rapidRes.status}, Attempt: ${attempt}/3, Elapsed: ${elapsed}ms`);
+              if ([400, 401, 403, 404].includes(rapidRes.status)) break;
+              if (rapidRes.status === 429) {
+                const retryAfter = Number(rapidRes.headers.get('retry-after')) || 2;
+                await new Promise(r => setTimeout(r, Math.min(Math.max(retryAfter, 1) * 1000, 5000)));
+                continue;
+              }
+            }
+          } catch (resolveErr: any) {
+            console.warn(`[Deepgram Audio Resolve] Attempt ${attempt}/3 error: ${resolveErr?.message}`);
           }
-        } catch (resolveErr: any) {
-          console.warn('Vercel Deepgram audio resolve warning:', resolveErr?.message);
+          if (!targetAudioUrl && attempt < 3) {
+            await new Promise(r => setTimeout(r, attempt * 1500));
+          }
         }
       }
     }
 
-    // Download audio into buffer directly on Vercel (bypasses Deepgram 411 Length Required error on chunked streams)
+    // Download audio into buffer directly on Vercel with retry (handles cold-conversion 502/timeout from remote converter)
     if (targetAudioUrl && !audioBuffer) {
-      try {
-        const audioFetch = await fetch(targetAudioUrl, {
-          headers: {
-            'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36',
-            'Accept': '*/*',
-          },
-          signal: AbortSignal.timeout(35000),
-        });
-        if (audioFetch.ok) {
-          audioBuffer = Buffer.from(await audioFetch.arrayBuffer());
-          contentType = 'audio/mpeg';
+      for (let attempt = 1; attempt <= 3; attempt++) {
+        const t0 = Date.now();
+        try {
+          const audioFetch = await fetch(targetAudioUrl, {
+            headers: {
+              'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36',
+              'Accept': '*/*',
+            },
+            signal: AbortSignal.timeout(35000),
+          });
+          if (audioFetch.ok) {
+            audioBuffer = Buffer.from(await audioFetch.arrayBuffer());
+            contentType = 'audio/mpeg';
+            break;
+          } else {
+            const elapsed = Date.now() - t0;
+            console.warn(`[Deepgram Audio Fetch] Target audio returned ${audioFetch.status}, Attempt: ${attempt}/3, Elapsed: ${elapsed}ms`);
+            if (audioFetch.status === 404) break;
+          }
+        } catch (dlErr: any) {
+          console.warn(`[Deepgram Audio Fetch] Attempt ${attempt}/3 error: ${dlErr?.message}`);
         }
-      } catch (dlErr: any) {
-        console.warn('Vercel targetAudioUrl fetch warning:', dlErr?.message);
+        if (!audioBuffer && attempt < 3) {
+          await new Promise(r => setTimeout(r, attempt * 1500));
+        }
       }
     }
 
@@ -762,6 +846,12 @@ app.post('/api/deepgram/transcribe', async (req, res) => {
     }
 
     if (!audioBuffer || audioBuffer.length < 500) {
+      const activeRapidKey = (process.env.RAPIDAPI_KEY || '').trim();
+      if (!activeRapidKey) {
+        return res.status(500).json({
+          error: 'Переменная RAPIDAPI_KEY не найдена в окружении Production на Vercel. Зайдите в Vercel ➜ Settings ➜ Environment Variables, проверьте, что отмечена галочка Production, и сделайте Redeploy проекта.'
+        });
+      }
       return res.status(400).json({ error: 'Не удалось извлечь аудиодорожку из видео. Проверьте правильность RAPIDAPI_KEY на Vercel или доступность ролика.' });
     }
 
