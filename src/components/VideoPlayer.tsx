@@ -865,15 +865,18 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
 
     const targetStartTime = Math.max(0, seg.startTime + subtitleOffset);
     const targetEndTime = seg.endTime + subtitleOffset;
+    const prevSegEndTime = index > 0 
+      ? Math.max(0, segments[index - 1].endTime + subtitleOffset) 
+      : 0;
 
     // Check current video position
     const curTime = isYouTube 
       ? (ytPlayerRef.current?.getCurrentTime?.() ?? currentTime)
       : (videoRef.current?.currentTime ?? currentTime);
 
-    // Continuous playback: if video is currently positioned immediately before or at this phrase (within 1.5s):
-    // Let the audio flow naturally. If video is further away, seek directly to targetStartTime so user never waits!
-    const isNaturalFlow = !forceSeek && curTime <= targetEndTime && curTime >= (targetStartTime - 1.5);
+    // Continuous playback: if video is currently positioned before or within this phrase (from prev phrase end to this phrase end):
+    // Let the audio flow naturally. Seek only if video is far away or already past this phrase!
+    const isNaturalFlow = !forceSeek && curTime <= targetEndTime && curTime >= (prevSegEndTime - 0.5);
     const shouldSeek = !isNaturalFlow;
 
     if (isYouTube) {
@@ -1081,7 +1084,7 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
         ytPlayerRef.current.pauseVideo();
         ytPlayerRef.current.setPlaybackRate(playbackSpeed);
         const cur = ytPlayerRef.current.getCurrentTime?.() || 0;
-        if (Math.abs(cur - targetEndTime) > 0.3) {
+        if (Math.abs(cur - targetEndTime) > 0.8) {
           ytPlayerRef.current.seekTo(targetEndTime, true);
         }
       }
@@ -1096,7 +1099,7 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
 
     video.pause();
     video.playbackRate = playbackSpeed; // ALWAYS restore regular playback speed after 0.75x or repeat
-    if (Math.abs(video.currentTime - targetEndTime) > 0.3) {
+    if (Math.abs(video.currentTime - targetEndTime) > 0.8) {
       video.currentTime = targetEndTime;
     }
     setIsPlaying(false);
@@ -1824,11 +1827,29 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
                 isReinforcementReplayRef.current = false;
                 setIsReinforcementReplay(false);
                 setShowCheckmark(false);
-
-                onAdvanceNextSegment();
+                setShowPracticeOverlay(false);
 
                 if (activeSegmentIndex < segments.length - 1) {
-                  playCue(activeSegmentIndex + 1, playbackSpeed, true);
+                  // Advance logically to next segment without seeking backward or forward
+                  onAdvanceNextSegment();
+
+                  // Maintain continuous forward playback without interrupting the video stream
+                  if (isYouTube) {
+                    if (ytPlayerRef.current && isYtReadyRef.current) {
+                      ytPlayerRef.current.setPlaybackRate?.(playbackSpeed);
+                      ytPlayerRef.current.playVideo();
+                      setIsPlaying(true);
+                    }
+                  } else {
+                    const video = videoRef.current;
+                    if (video) {
+                      video.playbackRate = playbackSpeed;
+                      if (video.paused) {
+                        video.play().catch(console.warn);
+                      }
+                      setIsPlaying(true);
+                    }
+                  }
                 } else {
                   pauseAtCueEnd(effectiveEndTime);
                   setShowPracticeOverlay(true);
@@ -1850,9 +1871,15 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
             return;
           }
 
-          // 3. In practice mode during free playback/seeking: if current time is outside active cue boundaries
+          // 3. In practice mode during manual seeking/scrubbing: if current time is genuinely outside active cue progression
           if (playerMode === 'practice' && !isReplayingCueRef.current && !isReinforcementReplayRef.current && segments.length > 0) {
-            if (time < (cueStartTime - 0.6) || time > (effectiveEndTime + 0.6)) {
+            const prevCueEndTime = activeSegmentIndex > 0
+              ? Math.max(0, segments[activeSegmentIndex - 1].endTime + subtitleOffset)
+              : 0;
+
+            // During normal forward playback, time naturally moves from prevCueEndTime through cueStartTime to effectiveEndTime.
+            // Only re-match if the user seeked/scrubbed significantly before the previous cue or past the current cue.
+            if (time < (prevCueEndTime - 0.5) || time > (effectiveEndTime + 0.6)) {
               const matchingIndex = segments.findIndex(
                 s => time >= (s.startTime + subtitleOffset - 0.1) && time <= (s.endTime + subtitleOffset + 0.2)
               );
@@ -1875,9 +1902,24 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
               hasAdvancedCurrentSegmentRef.current = true;
               isTransitioningRef.current = true;
 
-              onAdvanceNextSegment();
               if (activeSegmentIndex < segments.length - 1) {
-                playCue(activeSegmentIndex + 1, playbackSpeed, true);
+                onAdvanceNextSegment();
+                if (isYouTube) {
+                  if (ytPlayerRef.current && isYtReadyRef.current) {
+                    ytPlayerRef.current.setPlaybackRate?.(playbackSpeed);
+                    ytPlayerRef.current.playVideo();
+                    setIsPlaying(true);
+                  }
+                } else {
+                  const video = videoRef.current;
+                  if (video) {
+                    video.playbackRate = playbackSpeed;
+                    if (video.paused) {
+                      video.play().catch(console.warn);
+                    }
+                    setIsPlaying(true);
+                  }
+                }
               } else {
                 setShowPracticeOverlay(true);
                 focusWordOrTextInput();
