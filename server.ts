@@ -897,12 +897,189 @@ async function startServer() {
     }
   });
 
+// Helper function to extract audio buffer for Deepgram transcription
+async function getYouTubeAudioBuffer(videoId: string): Promise<{ buffer: Buffer; contentType: string } | null> {
+  const RAPID_KEY = (process.env.RAPIDAPI_KEY || '').trim().replace(/^["']|["']$/g, '');
+  const targetUrl = `https://www.youtube.com/watch?v=${videoId}`;
+
+  // 1. Try RapidAPI YouTube MP3 endpoints
+  if (RAPID_KEY) {
+    try {
+      let downloadLink: string | null = null;
+      for (let attempt = 1; attempt <= 3; attempt++) {
+        try {
+          const rapidRes = await fetch(`https://youtube-mp310.p.rapidapi.com/download/mp3?url=${encodeURIComponent(targetUrl)}`, {
+            headers: {
+              'x-rapidapi-host': 'youtube-mp310.p.rapidapi.com',
+              'x-rapidapi-key': RAPID_KEY,
+            },
+            signal: AbortSignal.timeout(18000),
+          });
+
+          if (rapidRes.ok) {
+            const rapidData = (await rapidRes.json().catch(() => null)) as any;
+            const link = rapidData?.downloadUrl || rapidData?.url || rapidData?.link;
+            if (link && typeof link === 'string' && link.startsWith('http')) {
+              downloadLink = link;
+              break;
+            }
+          }
+        } catch {}
+        if (!downloadLink && attempt < 3) await new Promise(r => setTimeout(r, 1200));
+      }
+
+      if (!downloadLink) {
+        try {
+          const rapidRes = await fetch(`https://youtube-mp36.p.rapidapi.com/dl?id=${videoId}`, {
+            headers: {
+              'x-rapidapi-key': RAPID_KEY,
+              'x-rapidapi-host': 'youtube-mp36.p.rapidapi.com',
+            },
+            signal: AbortSignal.timeout(10000),
+          });
+          if (rapidRes.ok) {
+            const rapidData = (await rapidRes.json().catch(() => null)) as any;
+            if (rapidData?.link) downloadLink = rapidData.link;
+          }
+        } catch {}
+      }
+
+      if (downloadLink) {
+        for (let fetchAttempt = 1; fetchAttempt <= 3; fetchAttempt++) {
+          try {
+            const streamRes = await fetch(downloadLink, {
+              headers: {
+                'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36',
+                'Accept': '*/*',
+              },
+              signal: AbortSignal.timeout(35000),
+            });
+            if (streamRes.ok) {
+              const arrayBuf = await streamRes.arrayBuffer();
+              if (arrayBuf.byteLength > 1000) {
+                return {
+                  buffer: Buffer.from(arrayBuf),
+                  contentType: 'audio/mpeg',
+                };
+              }
+            }
+          } catch {}
+          if (fetchAttempt < 3) await new Promise(r => setTimeout(r, 1200));
+        }
+      }
+    } catch (e: any) {
+      console.warn('RapidAPI audio buffer error:', e?.message);
+    }
+  }
+
+  // 2. Fallback: Piped API audio stream
+  try {
+    const pipedInstances = [
+      'https://pipedapi.kavin.rocks',
+      'https://api.piped.privacydev.net',
+      'https://pipedapi.colossal.ro',
+      'https://pipedapi.adminforge.de',
+    ];
+    for (const instance of pipedInstances) {
+      try {
+        const pipedRes = await fetch(`${instance}/streams/${videoId}`, { signal: AbortSignal.timeout(5000) });
+        if (pipedRes.ok) {
+          const pipedData = (await pipedRes.json()) as any;
+          const stream = pipedData?.audioStreams?.[0];
+          if (stream?.url) {
+            const audioFetch = await fetch(stream.url, {
+              headers: { 'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36' },
+              signal: AbortSignal.timeout(12000),
+            });
+            if (audioFetch.ok) {
+              const arrayBuf = await audioFetch.arrayBuffer();
+              if (arrayBuf.byteLength > 1000) {
+                return {
+                  buffer: Buffer.from(arrayBuf),
+                  contentType: stream.mimeType || 'audio/webm',
+                };
+              }
+            }
+          }
+        }
+      } catch {}
+    }
+  } catch {}
+
+  // 3. Fallback: Invidious API
+  try {
+    const invidiousInstances = ['https://inv.tux.pizza', 'https://invidious.nerdvpn.de', 'https://invidious.drgdm.in'];
+    for (const inv of invidiousInstances) {
+      try {
+        const invRes = await fetch(`${inv}/api/v1/videos/${videoId}`, { signal: AbortSignal.timeout(5000) });
+        if (invRes.ok) {
+          const invData = (await invRes.json()) as any;
+          const format = invData?.adaptiveFormats?.find((f: any) => f.type && f.type.includes('audio/'));
+          if (format?.url) {
+            const streamFetch = await fetch(format.url, {
+              headers: { 'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36' },
+              signal: AbortSignal.timeout(12000),
+            });
+            if (streamFetch.ok) {
+              const arrayBuf = await streamFetch.arrayBuffer();
+              if (arrayBuf.byteLength > 1000) {
+                return {
+                  buffer: Buffer.from(arrayBuf),
+                  contentType: format.type || 'audio/webm',
+                };
+              }
+            }
+          }
+        }
+      } catch {}
+    }
+  } catch {}
+
+  // 4. Fallback: Cobalt API
+  try {
+    const cobaltInstances = ['https://cobalt-api.kwi.li', 'https://api.cobalt.tools', 'https://co.wuk.sh'];
+    for (const instance of cobaltInstances) {
+      try {
+        const cobRes = await fetch(`${instance}/`, {
+          method: 'POST',
+          headers: { 'Accept': 'application/json', 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            url: `https://www.youtube.com/watch?v=${videoId}`,
+            downloadMode: 'audio',
+            audioFormat: 'mp3',
+          }),
+          signal: AbortSignal.timeout(6000),
+        });
+
+        if (cobRes.ok) {
+          const cobData = (await cobRes.json()) as any;
+          const link = cobData.url || cobData.link;
+          if (link) {
+            const audioFetch = await fetch(link, { signal: AbortSignal.timeout(15000) });
+            if (audioFetch.ok) {
+              const arrayBuf = await audioFetch.arrayBuffer();
+              if (arrayBuf.byteLength > 1000) {
+                return {
+                  buffer: Buffer.from(arrayBuf),
+                  contentType: 'audio/mpeg',
+                };
+              }
+            }
+          }
+        }
+      } catch {}
+    }
+  } catch {}
+
+  return null;
+}
+
   // 4. Deepgram AI Speech-to-Text Endpoint (Nova-3 model, ultra-fast transcription for YouTube)
   app.post('/api/deepgram/transcribe', async (req, res) => {
-    const apiKey = process.env.DEEPGRAM_API_KEY;
+    const apiKey = (process.env.DEEPGRAM_API_KEY || '').trim().replace(/^["']|["']$/g, '');
     if (!apiKey) {
       return res.status(500).json({
-        error: 'DEEPGRAM_API_KEY не настроен в переменных окружения (Project Settings -> Environment Variables на Vercel).'
+        error: 'DEEPGRAM_API_KEY не настроен в переменных окружения на Vercel (Project Settings -> Environment Variables).'
       });
     }
 
@@ -912,7 +1089,6 @@ async function startServer() {
       let parsedBody: any = null;
 
       if (Buffer.isBuffer(req.body)) {
-        // If it is a JSON payload sent into express.raw middleware
         if (req.body.length > 0 && req.body.length < 5000 && req.body[0] === 0x7B /* '{' */) {
           try {
             parsedBody = JSON.parse(req.body.toString('utf-8'));
@@ -931,7 +1107,6 @@ async function startServer() {
       const match = `${rawUrl} ${rawId}`.match(/(?:youtu\.be\/|youtube\.com\/(?:embed\/|v\/|watch\?v=|watch\?.+&v=|shorts\/|live\/))([\w-]{11})/) || `${rawUrl} ${rawId}`.match(/[\w-]{11}/);
       const videoId = match ? (match[1] || match[0]) : null;
 
-      // Check YouTube audio cache or download on-the-fly
       if (!audioBuffer && videoId) {
         const cacheDir = path.join(os.tmpdir(), 'yt_audio_cache');
         const wavPath = path.join(cacheDir, `${videoId}.wav`);
@@ -943,59 +1118,28 @@ async function startServer() {
           audioBuffer = fs.readFileSync(mp3Path);
           contentType = 'audio/mpeg';
         } else {
-          // Trigger audio extraction for YouTube with 90s timeout for longer videos
-          try {
-            const ytAudioRes = await fetch(`http://localhost:${PORT}/api/youtube/audio?id=${videoId}`, {
-              signal: AbortSignal.timeout(90000),
-            });
-            if (ytAudioRes.ok) {
-              const arrayBuf = await ytAudioRes.arrayBuffer();
-              if (arrayBuf.byteLength > 1000) {
-                audioBuffer = Buffer.from(arrayBuf);
-                const respType = ytAudioRes.headers.get('content-type');
-                contentType = respType && respType.startsWith('audio/') ? respType : 'audio/mpeg';
-              }
-            }
-          } catch (fetchErr: any) {
-            console.warn('Deepgram YouTube extraction warning:', fetchErr?.message);
+          const extracted = await getYouTubeAudioBuffer(videoId);
+          if (extracted) {
+            audioBuffer = extracted.buffer;
+            contentType = extracted.contentType;
+            try {
+              fs.writeFileSync(mp3Path, audioBuffer);
+            } catch {}
           }
         }
       }
 
-      // 3. Direct audio URL via JSON payload
-      if (!audioBuffer && parsedBody && parsedBody.audioUrl) {
-        const deepgramUrl = 'https://api.deepgram.com/v1/listen?model=nova-3&smart_format=true&punctuate=true&paragraphs=true&utterances=true&diarize=true';
-        const dgRes = await fetch(deepgramUrl, {
-          method: 'POST',
-          headers: {
-            'Authorization': `Token ${apiKey}`,
-            'Content-Type': 'application/json',
-          },
-          body: JSON.stringify({ url: parsedBody.audioUrl }),
-          signal: AbortSignal.timeout(60000),
-        });
-
-        if (!dgRes.ok) {
-          const errText = await dgRes.text();
-          return res.status(dgRes.status).json({ error: `Deepgram API error: ${errText}` });
-        }
-
-        const dgData = await dgRes.json();
-        const segments = formatDeepgramToSegments(dgData);
-        return res.json({
-          success: true,
-          source: 'deepgram',
-          model: 'nova-3',
-          count: segments.length,
-          segments,
-        });
-      }
-
       if (!audioBuffer || audioBuffer.length < 500) {
-        return res.status(400).json({ error: 'Не удалось извлечь аудиодорожку из видео. Проверьте доступность ролика или используйте локальное распознавание.' });
+        const activeRapidKey = (process.env.RAPIDAPI_KEY || '').trim();
+        if (!activeRapidKey) {
+          return res.status(500).json({
+            error: 'Переменная RAPIDAPI_KEY не найдена на Vercel (Project Settings -> Environment Variables). Добавьте переменную RAPIDAPI_KEY и сделайте Redeploy.'
+          });
+        }
+        return res.status(400).json({ error: 'Не удалось извлечь аудиодорожку из видео. Проверьте правильность RAPIDAPI_KEY на Vercel или доступность ролика.' });
       }
 
-      // Call Deepgram Nova-3 API with binary audio buffer (utterances + paragraphs + word timings)
+      // Call Deepgram Nova-3 API directly with binary audio buffer (Uint8Array)
       const deepgramUrl = 'https://api.deepgram.com/v1/listen?model=nova-3&smart_format=true&punctuate=true&paragraphs=true&utterances=true&diarize=true';
       const dgRes = await fetch(deepgramUrl, {
         method: 'POST',
