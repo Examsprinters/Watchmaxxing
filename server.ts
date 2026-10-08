@@ -1089,13 +1089,21 @@ async function getYouTubeAudioBuffer(videoId: string): Promise<{ buffer: Buffer;
       let parsedBody: any = null;
 
       if (Buffer.isBuffer(req.body)) {
-        if (req.body.length > 0 && req.body.length < 5000 && req.body[0] === 0x7B /* '{' */) {
+        const str = req.body.toString('utf-8').trim();
+        if (str.startsWith('{') && str.endsWith('}')) {
           try {
-            parsedBody = JSON.parse(req.body.toString('utf-8'));
+            parsedBody = JSON.parse(str);
           } catch {}
         }
-        if (!parsedBody && req.body.length > 500) {
+        if (!parsedBody && req.body.length > 2000) {
           audioBuffer = req.body;
+        }
+      } else if (typeof req.body === 'string') {
+        const str = req.body.trim();
+        if (str.startsWith('{') && str.endsWith('}')) {
+          try {
+            parsedBody = JSON.parse(str);
+          } catch {}
         }
       } else if (req.body && typeof req.body === 'object') {
         parsedBody = req.body;

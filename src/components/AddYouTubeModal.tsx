@@ -260,7 +260,7 @@ export const AddYouTubeModal: React.FC<AddYouTubeModalProps> = ({
       setProgressPercent(45);
       setStatusMessage('Распознавание речи через Deepgram AI...');
 
-      const dgRes = await fetch(`/api/deepgram/transcribe`, {
+      const dgRes = await fetch(`/api/deepgram/transcribe?videoId=${videoId}&url=${encodeURIComponent(url)}`, {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
