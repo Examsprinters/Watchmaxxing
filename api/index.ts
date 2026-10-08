@@ -783,11 +783,13 @@ async function getYouTubeAudioBuffer(videoId: string): Promise<{ buffer: Buffer;
     return null;
   };
 
-  // 2. RapidAPI Rapid Polling Strategy (Interval reduced to 1000ms for fast turnaround)
+  // 2. RapidAPI Strategy (Primary youtube-mp310 with fallbacks to youtube-mp36, youtube-mp3-downloader2, etc.)
   const fetchFromRapidApi = async (): Promise<{ buffer: Buffer; contentType: string } | null> => {
     if (!RAPID_KEY) return null;
     try {
       let downloadLink: string | null = null;
+
+      // Primary: youtube-mp310
       for (let pollAttempt = 1; pollAttempt <= 8; pollAttempt++) {
         const rapidRes = await fetch(`https://youtube-mp310.p.rapidapi.com/download/mp3?url=${encodeURIComponent(targetUrl)}`, {
           headers: {
@@ -809,13 +811,57 @@ async function getYouTubeAudioBuffer(videoId: string): Promise<{ buffer: Buffer;
           }
         }
 
-        if (pollAttempt < 8) await new Promise(r => setTimeout(r, 1000));
+        if (pollAttempt < 8) await new Promise(r => setTimeout(r, 1200));
+      }
+
+      // Fallbacks if youtube-mp310 did not return a link
+      if (!downloadLink) {
+        const fallbackEndpoints = [
+          {
+            host: 'youtube-mp36.p.rapidapi.com',
+            url: `https://youtube-mp36.p.rapidapi.com/dl?id=${videoId}`,
+            extract: (d: any) => d?.link,
+          },
+          {
+            host: 'youtube-mp3-downloader2.p.rapidapi.com',
+            url: `https://youtube-mp3-downloader2.p.rapidapi.com/ytmp3?url=${encodeURIComponent(targetUrl)}`,
+            extract: (d: any) => d?.link || d?.url || d?.downloadUrl,
+          },
+          {
+            host: 'youtube-downloader26.p.rapidapi.com',
+            url: `https://youtube-downloader26.p.rapidapi.com/youtube?id=${videoId}`,
+            extract: (d: any) => d?.link || d?.download_url || d?.url,
+          },
+          {
+            host: 'youtube-mp3-download-v2.p.rapidapi.com',
+            url: `https://youtube-mp3-download-v2.p.rapidapi.com/dl?id=${videoId}`,
+            extract: (d: any) => d?.link || d?.url,
+          },
+        ];
+
+        for (const ep of fallbackEndpoints) {
+          try {
+            const res = await fetch(ep.url, {
+              headers: { 'x-rapidapi-host': ep.host, 'x-rapidapi-key': RAPID_KEY, 'Accept': 'application/json' },
+              signal: AbortSignal.timeout(10000),
+            }).catch(() => null);
+
+            if (res?.ok) {
+              const data = (await res.json().catch(() => null)) as any;
+              const link = ep.extract(data);
+              if (link && typeof link === 'string' && link.startsWith('http')) {
+                downloadLink = link;
+                break;
+              }
+            }
+          } catch {}
+        }
       }
 
       if (downloadLink) {
         const streamRes = await fetch(downloadLink, {
-          headers: { 'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64)' },
-          signal: AbortSignal.timeout(25000),
+          headers: { 'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36' },
+          signal: AbortSignal.timeout(30000),
         });
         if (streamRes.ok) {
           const arrayBuf = await streamRes.arrayBuffer();
