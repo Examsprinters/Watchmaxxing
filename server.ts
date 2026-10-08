@@ -32,18 +32,17 @@ interface DeepgramSegmentData {
 }
 
 // Cut long sentence in half near the center, respecting natural clause punctuation, never leaving orphans
-function splitSentenceInHalf(words: any[], maxWords = 10, maxDuration = 4.8, depth = 0): any[][] {
+function splitSentenceInHalf(words: any[], maxWords = 10, maxDuration = 4.8): any[][] {
   if (!words || words.length === 0) return [];
-  if (words.length <= 1 || depth > 10) return [words];
   const duration = words[words.length - 1].end - words[0].start;
   if (words.length <= maxWords && duration <= maxDuration) {
     return [words];
   }
 
   // Cut roughly in half (between 35% and 65% of words)
-  const mid = Math.max(1, Math.min(words.length - 1, Math.floor(words.length / 2)));
-  const minSplit = words.length <= 4 ? 1 : Math.max(1, Math.floor(words.length * 0.35));
-  const maxSplit = words.length <= 4 ? words.length - 1 : Math.min(words.length - 1, Math.ceil(words.length * 0.65));
+  const mid = Math.floor(words.length / 2);
+  const minSplit = Math.max(2, Math.floor(words.length * 0.35));
+  const maxSplit = Math.min(words.length - 2, Math.ceil(words.length * 0.65));
 
   let bestSplit = mid;
   let bestScore = -Infinity;
@@ -73,46 +72,10 @@ function splitSentenceInHalf(words: any[], maxWords = 10, maxDuration = 4.8, dep
     }
   }
 
-  if (bestSplit <= 0 || bestSplit >= words.length) {
-    bestSplit = mid;
-  }
-
   const left = words.slice(0, bestSplit);
   const right = words.slice(bestSplit);
 
-  if (left.length === 0 || right.length === 0) {
-    return [words];
-  }
-
-  return [...splitSentenceInHalf(left, maxWords, maxDuration, depth + 1), ...splitSentenceInHalf(right, maxWords, maxDuration, depth + 1)];
-}
-
-// Preserve verbatim acoustic words when the language model auto-corrects dialect / colloquial speech (e.g. Scouse "me" -> "my")
-function getVerbatimWord(w: any): string {
-  const raw = (w.word || '').trim();
-  const punct = (w.punctuated_word || w.word || '').trim();
-  if (!punct) return raw;
-  if (!raw) return punct;
-
-  const rawClean = raw.toLowerCase().replace(/[^\w']/g, '');
-  const punctClean = punct.toLowerCase().replace(/[^\w']/g, '');
-
-  // If the language model auto-corrected dialect / colloquial speech to a different root word (e.g. "me" -> "my", "gonna" -> "going to")
-  if (rawClean && punctClean && rawClean !== punctClean) {
-    const isCapitalized = /^[A-Z]/.test(punct);
-    const trailingPunctMatch = punct.match(/[^\w']+$/);
-    const trailingPunct = trailingPunctMatch ? trailingPunctMatch[0] : '';
-    const leadingPunctMatch = punct.match(/^[^\w']+/);
-    const leadingPunct = leadingPunctMatch ? leadingPunctMatch[0] : '';
-
-    let finalWord = raw;
-    if (isCapitalized) {
-      finalWord = finalWord.charAt(0).toUpperCase() + finalWord.slice(1);
-    }
-    return leadingPunct + finalWord + trailingPunct;
-  }
-
-  return punct;
+  return [...splitSentenceInHalf(left, maxWords, maxDuration), ...splitSentenceInHalf(right, maxWords, maxDuration)];
 }
 
 // Convert Deepgram output into precision segments:
@@ -219,7 +182,7 @@ function formatDeepgramToSegments(data: any): DeepgramSegmentData[] {
 
   // Phase 5: Map into DeepgramSegmentData with lead-in and lead-out acoustic padding
   return cleanedCues.map((cue, idx) => {
-    const text = cue.map(w => getVerbatimWord(w)).join(' ').trim();
+    const text = cue.map(w => w.punctuated_word || w.word).join(' ').trim();
     const rawStart = cue[0].start;
     const rawEnd = cue[cue.length - 1].end;
 
@@ -236,7 +199,7 @@ function formatDeepgramToSegments(data: any): DeepgramSegmentData[] {
       words: text.split(/\s+/).filter(Boolean),
       wordTimings: cue.map((w: any) => ({
         word: (w.word || '').trim(),
-        punctuatedWord: getVerbatimWord(w),
+        punctuatedWord: (w.punctuated_word || w.word || '').trim(),
         start: Math.round(w.start * 100) / 100,
         end: Math.round(w.end * 100) / 100,
         confidence: typeof w.confidence === 'number' ? Math.round(w.confidence * 100) / 100 : undefined,
@@ -489,18 +452,9 @@ async function startServer() {
           }
         }
 
-        // Stream directly to client with zero-buffer latency + parallel disk cache
+        // Stream directly to client with zero-buffer latency + parallel disk cache (with retry on cold conversion)
         if (audioDownloadUrl) {
-          const maxStreamAttempts = 3;
-          const streamOverallStart = Date.now();
-          const maxStreamTotalTime = 28000; // 28s max for streaming attempt to protect against 504 gateway timeout
-
-          for (let streamAttempt = 1; streamAttempt <= maxStreamAttempts; streamAttempt++) {
-            if (Date.now() - streamOverallStart > maxStreamTotalTime) {
-              console.warn(`[Server Audio Stream] Stream wait budget reached (${maxStreamTotalTime}ms) for video ${videoId}`);
-              break;
-            }
-
+          for (let streamAttempt = 1; streamAttempt <= 3; streamAttempt++) {
             const streamStart = Date.now();
             try {
               const audioFetch = await fetch(audioDownloadUrl, {
@@ -508,7 +462,7 @@ async function startServer() {
                   'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36',
                   'Accept': '*/*',
                 },
-                signal: AbortSignal.timeout(18000),
+                signal: AbortSignal.timeout(45000),
               });
 
               if (audioFetch.ok && audioFetch.body) {
@@ -522,11 +476,6 @@ async function startServer() {
 
                 nodeStream.pipe(res);
                 nodeStream.pipe(fileStream);
-
-                nodeStream.on('error', (err) => {
-                  console.warn('[Server Audio Stream] nodeStream error:', err?.message);
-                  try { fileStream.destroy(); } catch {}
-                });
 
                 fileStream.on('finish', () => {
                   try {
@@ -543,20 +492,16 @@ async function startServer() {
                 return;
               } else {
                 const elapsed = Date.now() - streamStart;
-                console.info(`[Server Audio Stream] Provider status ${audioFetch.status}, Attempt: ${streamAttempt}/${maxStreamAttempts}, Elapsed: ${elapsed}ms`);
-                if (audioFetch.status === 404 || audioFetch.status === 400) break;
-                if (audioFetch.status === 429) {
-                  const retryAfter = Number(audioFetch.headers.get('retry-after')) || 2;
-                  await new Promise(r => setTimeout(r, Math.min(retryAfter * 1000, 3000)));
-                  continue;
-                }
+                console.warn(`[Server Audio Stream] Provider status ${audioFetch.status}, Attempt: ${streamAttempt}/3, Elapsed: ${elapsed}ms`);
+                if (audioFetch.status === 404) break;
               }
             } catch (audioFetchErr: any) {
-              console.info(`[Server Audio Stream] Attempt ${streamAttempt}/${maxStreamAttempts} in-progress/waiting: ${audioFetchErr?.message}`);
+              console.warn(`[Server Audio Stream] Attempt ${streamAttempt}/3 error:`, audioFetchErr?.message);
             }
 
-            if (streamAttempt < maxStreamAttempts) {
-              await new Promise(r => setTimeout(r, 1500));
+            if (streamAttempt < 3) {
+              const delay = streamAttempt * 1500;
+              await new Promise(r => setTimeout(r, delay));
             }
           }
         }
@@ -565,10 +510,120 @@ async function startServer() {
       }
     }
 
-    if (!res.headersSent) {
-      return res.status(502).json({
-        error: 'Не удалось извлечь аудиодорожку с YouTube через RapidAPI. Попробуйте еще раз или используйте другое видео.'
-      });
+    // Pipeline 2: Cobalt public API fallback
+    try {
+      const cobaltInstances = [
+        'https://cobalt-api.kwi.li',
+        'https://api.cobalt.tools',
+        'https://co.wuk.sh',
+      ];
+
+      for (const instance of cobaltInstances) {
+        try {
+          const cobRes = await fetch(`${instance}/`, {
+            method: 'POST',
+            headers: {
+              'Accept': 'application/json',
+              'Content-Type': 'application/json',
+            },
+            body: JSON.stringify({
+              url: `https://www.youtube.com/watch?v=${videoId}`,
+              downloadMode: 'audio',
+              audioFormat: 'mp3',
+            }),
+            signal: AbortSignal.timeout(6000),
+          });
+
+          if (cobRes.ok) {
+            const cobData = (await cobRes.json()) as any;
+            const link = cobData.url || cobData.link;
+            if (link) {
+              const audioFetch = await fetch(link);
+              if (audioFetch.ok) {
+                const mp3Buffer = Buffer.from(await audioFetch.arrayBuffer());
+                await new Promise<void>((resolve, reject) => {
+                  const ffmpeg = spawn('ffmpeg', [
+                    '-y',
+                    '-i', 'pipe:0',
+                    '-vn',
+                    '-ac', '1',
+                    '-ar', '16000',
+                    '-f', 'wav',
+                    wavPath,
+                  ]);
+                  ffmpeg.stdin.end(mp3Buffer);
+                  ffmpeg.on('close', (code) => {
+                    if (code === 0 && fs.existsSync(wavPath) && fs.statSync(wavPath).size > 1000) {
+                      resolve();
+                    } else {
+                      reject(new Error(`ffmpeg exit code ${code}`));
+                    }
+                  });
+                  ffmpeg.on('error', reject);
+                });
+
+                if (fs.existsSync(wavPath) && fs.statSync(wavPath).size > 1000) {
+                  res.setHeader('Content-Type', 'audio/wav');
+                  return res.sendFile(wavPath);
+                }
+              }
+            }
+          }
+        } catch {}
+      }
+    } catch (cobErr: any) {
+      console.warn('Cobalt API pipeline warning:', cobErr?.message);
+    }
+
+    // Pipeline 2: yt-dlp local fallback
+    try {
+      const runDownload = (extraArgs: string[] = []) => {
+        return new Promise<void>((resolve, reject) => {
+          const args = [
+            '--no-warnings',
+            '--no-playlist',
+            ...extraArgs,
+            '-x',
+            '--audio-format', 'wav',
+            '--postprocessor-args', 'ffmpeg:-ac 1 -ar 16000',
+            '--max-filesize', '50M',
+            '-o', path.join(cacheDir, `${videoId}.%(ext)s`),
+            url
+          ];
+
+          const ytdlp = spawn('yt-dlp', args);
+
+          ytdlp.on('close', (code) => {
+            if (code === 0 && fs.existsSync(wavPath) && fs.statSync(wavPath).size > 1000) {
+              resolve();
+            } else {
+              reject(new Error(`yt-dlp exited with code ${code}`));
+            }
+          });
+
+          ytdlp.on('error', reject);
+        });
+      };
+
+      try {
+        await runDownload();
+      } catch {
+        await runDownload(['--extractor-args', 'youtube:player_client=android,mweb,web']);
+      }
+
+      if (fs.existsSync(wavPath) && fs.statSync(wavPath).size > 1000) {
+        res.setHeader('Content-Type', 'audio/wav');
+        return res.sendFile(wavPath);
+      } else {
+        throw new Error('Файл аудио не был сформирован');
+      }
+    } catch (err: any) {
+      console.warn('YouTube audio download status:', err?.message || 'Download unavailable');
+      if (!res.headersSent) {
+        res.status(400).json({ 
+          error: 'Не удалось извлечь аудиодорожку с YouTube для этого видео. Попробуйте другое видео или вставьте .srt файл.' 
+        });
+      }
     }
   });
 
@@ -882,10 +937,10 @@ async function startServer() {
           audioBuffer = fs.readFileSync(mp3Path);
           contentType = 'audio/mpeg';
         } else {
-          // Trigger audio extraction for YouTube with 35s timeout to avoid 504 gateway timeout
+          // Trigger audio extraction for YouTube with 90s timeout for longer videos
           try {
             const ytAudioRes = await fetch(`http://localhost:${PORT}/api/youtube/audio?id=${videoId}`, {
-              signal: AbortSignal.timeout(35000),
+              signal: AbortSignal.timeout(90000),
             });
             if (ytAudioRes.ok) {
               const arrayBuf = await ytAudioRes.arrayBuffer();
@@ -894,9 +949,6 @@ async function startServer() {
                 const respType = ytAudioRes.headers.get('content-type');
                 contentType = respType && respType.startsWith('audio/') ? respType : 'audio/mpeg';
               }
-            } else {
-              const errBody = await ytAudioRes.json().catch(() => null);
-              console.warn(`[Deepgram YouTube extraction] ytAudioRes returned ${ytAudioRes.status}:`, errBody?.error);
             }
           } catch (fetchErr: any) {
             console.warn('Deepgram YouTube extraction warning:', fetchErr?.message);
@@ -906,7 +958,7 @@ async function startServer() {
 
       // 3. Direct audio URL via JSON payload
       if (!audioBuffer && parsedBody && parsedBody.audioUrl) {
-        const deepgramUrl = 'https://api.deepgram.com/v1/listen?model=nova-3&smart_format=true&punctuate=true&paragraphs=true&utterances=true&diarize=true&filler_words=true&keyterm=me:2';
+        const deepgramUrl = 'https://api.deepgram.com/v1/listen?model=nova-3&smart_format=true&punctuate=true&paragraphs=true&utterances=true&diarize=true';
         const dgRes = await fetch(deepgramUrl, {
           method: 'POST',
           headers: {
@@ -938,7 +990,7 @@ async function startServer() {
       }
 
       // Call Deepgram Nova-3 API with binary audio buffer (utterances + paragraphs + word timings)
-      const deepgramUrl = 'https://api.deepgram.com/v1/listen?model=nova-3&smart_format=true&punctuate=true&paragraphs=true&utterances=true&diarize=true&filler_words=true&keyterm=me:2';
+      const deepgramUrl = 'https://api.deepgram.com/v1/listen?model=nova-3&smart_format=true&punctuate=true&paragraphs=true&utterances=true&diarize=true';
       const dgRes = await fetch(deepgramUrl, {
         method: 'POST',
         headers: {
