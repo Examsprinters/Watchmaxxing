@@ -760,9 +760,16 @@ async function startServer() {
       return res.status(400).json({ error: 'Неверная ссылка на YouTube видео' });
     }
 
-    // Method 1: Ultra-fast direct YoutubeTranscript fetcher
+    // Method 1: Direct YoutubeTranscript fetcher with multiple language fallbacks
     try {
-      const items = await YoutubeTranscript.fetchTranscript(videoId);
+      let items = await YoutubeTranscript.fetchTranscript(videoId).catch(() => null);
+      if (!items || items.length === 0) {
+        items = await YoutubeTranscript.fetchTranscript(videoId, { lang: 'en' }).catch(() => null);
+      }
+      if (!items || items.length === 0) {
+        items = await YoutubeTranscript.fetchTranscript(videoId, { lang: 'ru' }).catch(() => null);
+      }
+
       if (Array.isArray(items) && items.length > 0) {
         const segments: Array<{ id: string; start: number; end: number; text: string }> = [];
         
@@ -784,7 +791,6 @@ async function startServer() {
 
           if (!cleaned) continue;
 
-          // YoutubeTranscript returns offset and duration either in milliseconds (srv3 format: > 1000) or in seconds (classic XML format)
           const isMs = item.offset > 500 || item.duration > 100;
           const rawStart = isMs ? item.offset / 1000 : item.offset;
           const rawDur = isMs ? item.duration / 1000 : item.duration;
@@ -819,7 +825,7 @@ async function startServer() {
         }
       }
     } catch (ytErr) {
-      // Fall through to Method 2 (yt-dlp subtitles extractor)
+      // Fall through to Method 2
     }
 
     // Method 2: yt-dlp subtitles extractor
