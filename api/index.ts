@@ -378,15 +378,15 @@ app.all('/api/youtube/audio', async (req, res) => {
         }
       }
 
-      // Fetch and stream audio with automatic retry on cold conversion (502 / 504 / timeout / long conversion)
+      // Fetch and stream audio with automatic retry on cold conversion
       if (audioDownloadUrl) {
-        const maxStreamAttempts = 8;
+        const maxStreamAttempts = 3;
         const streamOverallStart = Date.now();
-        const maxStreamTotalTime = 110000;
+        const maxStreamTotalTime = 28000;
 
         for (let streamAttempt = 1; streamAttempt <= maxStreamAttempts; streamAttempt++) {
           if (Date.now() - streamOverallStart > maxStreamTotalTime) {
-            console.warn(`[Audio Stream] Conversion wait timeout limit reached (${maxStreamTotalTime}ms)`);
+            console.warn(`[Audio Stream] Stream wait budget reached (${maxStreamTotalTime}ms)`);
             break;
           }
 
@@ -397,7 +397,7 @@ app.all('/api/youtube/audio', async (req, res) => {
                 'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36',
                 'Accept': '*/*',
               },
-              signal: AbortSignal.timeout(45000),
+              signal: AbortSignal.timeout(18000),
             });
 
             if (audioFetch.ok && audioFetch.body) {
@@ -410,8 +410,8 @@ app.all('/api/youtube/audio', async (req, res) => {
               console.info(`[Audio Stream] Provider returned ${audioFetch.status}, Attempt: ${streamAttempt}/${maxStreamAttempts}, Elapsed: ${elapsed}ms`);
               if (audioFetch.status === 404 || audioFetch.status === 400) break;
               if (audioFetch.status === 429) {
-                const retryAfter = Number(audioFetch.headers.get('retry-after')) || 3;
-                await new Promise(r => setTimeout(r, Math.min(retryAfter * 1000, 10000)));
+                const retryAfter = Number(audioFetch.headers.get('retry-after')) || 2;
+                await new Promise(r => setTimeout(r, Math.min(retryAfter * 1000, 3000)));
                 continue;
               }
             }
@@ -420,113 +420,18 @@ app.all('/api/youtube/audio', async (req, res) => {
           }
 
           if (streamAttempt < maxStreamAttempts) {
-            const delay = Math.min(2000 + (streamAttempt * 1500), 8000);
-            await new Promise(r => setTimeout(r, delay));
+            await new Promise(r => setTimeout(r, 1500));
           }
         }
       }
     } catch (rapidErr: any) {
       console.warn('Vercel RapidAPI audio error:', rapidErr?.message);
     }
-  }
 
-  // Fallback 1: Piped API audio extraction (Direct YouTube CDN audio streams)
-  try {
-    const pipedInstances = [
-      'https://pipedapi.kavin.rocks',
-      'https://api.piped.privacydev.net',
-      'https://pipedapi.colossal.ro',
-      'https://pipedapi.adminforge.de',
-    ];
-
-    for (const instance of pipedInstances) {
-      try {
-        const pipedRes = await fetch(`${instance}/streams/${videoId}`, { signal: AbortSignal.timeout(5000) });
-        if (pipedRes.ok) {
-          const pipedData = (await pipedRes.json()) as any;
-          if (pipedData && Array.isArray(pipedData.audioStreams) && pipedData.audioStreams.length > 0) {
-            const audioStream = pipedData.audioStreams[0];
-            if (audioStream?.url) {
-              try {
-                const audioFetch = await fetch(audioStream.url, { signal: AbortSignal.timeout(8000) });
-                if (audioFetch.ok) {
-                  const audioBuffer = Buffer.from(await audioFetch.arrayBuffer());
-                  if (audioBuffer.length > 1000) {
-                    res.setHeader('Content-Type', audioStream.mimeType || 'audio/webm');
-                    return res.send(audioBuffer);
-                  }
-                }
-              } catch {}
-              return res.redirect(302, audioStream.url);
-            }
-          }
-        }
-      } catch {}
-    }
-  } catch (pipedErr: any) {
-    console.warn('Piped API audio pipeline warning:', pipedErr?.message);
-  }
-
-  // Fallback 2: Invidious API adaptive audio streams
-  try {
-    const invidiousInstances = [
-      'https://inv.tux.pizza',
-      'https://invidious.nerdvpn.de',
-      'https://invidious.drgdm.in',
-    ];
-
-    for (const inv of invidiousInstances) {
-      try {
-        const invRes = await fetch(`${inv}/api/v1/videos/${videoId}`, { signal: AbortSignal.timeout(5000) });
-        if (invRes.ok) {
-          const invData = (await invRes.json()) as any;
-          if (invData && Array.isArray(invData.adaptiveFormats)) {
-            const audioFormat = invData.adaptiveFormats.find((f: any) => f.type && f.type.includes('audio/'));
-            if (audioFormat?.url) {
-              return res.redirect(302, audioFormat.url);
-            }
-          }
-        }
-      } catch {}
-    }
-  } catch {}
-
-  // Fallback 2: Cobalt API
-  try {
-    const cobaltInstances = ['https://cobalt-api.kwi.li', 'https://api.cobalt.tools', 'https://co.wuk.sh'];
-    for (const instance of cobaltInstances) {
-      try {
-        const cobRes = await fetch(`${instance}/`, {
-          method: 'POST',
-          headers: { 'Accept': 'application/json', 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            url: `https://www.youtube.com/watch?v=${videoId}`,
-            downloadMode: 'audio',
-            audioFormat: 'mp3',
-          }),
-          signal: AbortSignal.timeout(6000),
-        });
-
-        if (cobRes.ok) {
-          const cobData = (await cobRes.json()) as any;
-          const link = cobData.url || cobData.link;
-          if (link) {
-            const audioFetch = await fetch(link);
-            if (audioFetch.ok) {
-              const mp3Buffer = Buffer.from(await audioFetch.arrayBuffer());
-              res.setHeader('Content-Type', 'audio/mpeg');
-              return res.send(mp3Buffer);
-            }
-          }
-        }
-      } catch {}
-    }
-  } catch {}
-
-  return res.status(400).json({
-    error: 'Не удалось извлечь аудио через API. Проверьте переменную RAPIDAPI_KEY на Vercel или добавьте субтитры.'
+    return res.status(502).json({
+      error: 'Не удалось извлечь аудио через RapidAPI. Попробуйте еще раз или используйте другое видео.'
+    });
   });
-});
 
 // 2. YouTube Metadata Endpoint
 app.all('/api/youtube/meta', async (req, res) => {
@@ -793,11 +698,11 @@ app.post('/api/deepgram/transcribe', async (req, res) => {
       }
     }
 
-    // Download audio into buffer directly on Vercel with retry (handles cold-conversion 502/timeout from remote converter)
+    // Download audio into buffer directly on Vercel with retry
     if (targetAudioUrl && !audioBuffer) {
-      const maxDlAttempts = 8;
+      const maxDlAttempts = 3;
       const dlStart = Date.now();
-      const maxDlTime = 110000;
+      const maxDlTime = 28000;
 
       for (let attempt = 1; attempt <= maxDlAttempts; attempt++) {
         if (Date.now() - dlStart > maxDlTime) {
@@ -812,7 +717,7 @@ app.post('/api/deepgram/transcribe', async (req, res) => {
               'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36',
               'Accept': '*/*',
             },
-            signal: AbortSignal.timeout(45000),
+            signal: AbortSignal.timeout(18000),
           });
           if (audioFetch.ok) {
             audioBuffer = Buffer.from(await audioFetch.arrayBuffer());
@@ -823,8 +728,8 @@ app.post('/api/deepgram/transcribe', async (req, res) => {
             console.info(`[Deepgram Audio Fetch] Target audio returned ${audioFetch.status}, Attempt: ${attempt}/${maxDlAttempts}, Elapsed: ${elapsed}ms`);
             if (audioFetch.status === 404 || audioFetch.status === 400) break;
             if (audioFetch.status === 429) {
-              const retryAfter = Number(audioFetch.headers.get('retry-after')) || 3;
-              await new Promise(r => setTimeout(r, Math.min(retryAfter * 1000, 10000)));
+              const retryAfter = Number(audioFetch.headers.get('retry-after')) || 2;
+              await new Promise(r => setTimeout(r, Math.min(retryAfter * 1000, 3000)));
               continue;
             }
           }
@@ -832,34 +737,9 @@ app.post('/api/deepgram/transcribe', async (req, res) => {
           console.info(`[Deepgram Audio Fetch] Attempt ${attempt}/${maxDlAttempts} error: ${dlErr?.message}`);
         }
         if (!audioBuffer && attempt < maxDlAttempts) {
-          const delay = Math.min(2000 + (attempt * 1500), 8000);
-          await new Promise(r => setTimeout(r, delay));
+          await new Promise(r => setTimeout(r, 1500));
         }
       }
-    }
-
-    // Fallback: If still no audio buffer, try Invidious / Piped audio stream
-    if (!audioBuffer && videoId) {
-      try {
-        const invidiousInstances = ['https://inv.tux.pizza', 'https://invidious.nerdvpn.de'];
-        for (const inv of invidiousInstances) {
-          try {
-            const invRes = await fetch(`${inv}/api/v1/videos/${videoId}`, { signal: AbortSignal.timeout(5000) });
-            if (invRes.ok) {
-              const invData = (await invRes.json()) as any;
-              const audioFormat = invData?.adaptiveFormats?.find((f: any) => f.type && f.type.includes('audio/'));
-              if (audioFormat?.url) {
-                const streamFetch = await fetch(audioFormat.url, { signal: AbortSignal.timeout(15000) });
-                if (streamFetch.ok) {
-                  audioBuffer = Buffer.from(await streamFetch.arrayBuffer());
-                  contentType = audioFormat.type || 'audio/webm';
-                  break;
-                }
-              }
-            }
-          } catch {}
-        }
-      } catch {}
     }
 
     if (!audioBuffer || audioBuffer.length < 500) {

@@ -461,15 +461,15 @@ async function startServer() {
           }
         }
 
-        // Stream directly to client with zero-buffer latency + parallel disk cache (with retry on cold conversion / long video processing)
+        // Stream directly to client with zero-buffer latency + parallel disk cache
         if (audioDownloadUrl) {
-          const maxStreamAttempts = 8;
+          const maxStreamAttempts = 3;
           const streamOverallStart = Date.now();
-          const maxStreamTotalTime = 110000; // up to 110s total conversion wait time
+          const maxStreamTotalTime = 28000; // 28s max for streaming attempt to protect against 504 gateway timeout
 
           for (let streamAttempt = 1; streamAttempt <= maxStreamAttempts; streamAttempt++) {
             if (Date.now() - streamOverallStart > maxStreamTotalTime) {
-              console.warn(`[Server Audio Stream] Conversion timeout limit exceeded (${maxStreamTotalTime}ms) for video ${videoId}`);
+              console.warn(`[Server Audio Stream] Stream wait budget reached (${maxStreamTotalTime}ms) for video ${videoId}`);
               break;
             }
 
@@ -480,7 +480,7 @@ async function startServer() {
                   'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36',
                   'Accept': '*/*',
                 },
-                signal: AbortSignal.timeout(45000),
+                signal: AbortSignal.timeout(18000),
               });
 
               if (audioFetch.ok && audioFetch.body) {
@@ -518,8 +518,8 @@ async function startServer() {
                 console.info(`[Server Audio Stream] Provider status ${audioFetch.status}, Attempt: ${streamAttempt}/${maxStreamAttempts}, Elapsed: ${elapsed}ms`);
                 if (audioFetch.status === 404 || audioFetch.status === 400) break;
                 if (audioFetch.status === 429) {
-                  const retryAfter = Number(audioFetch.headers.get('retry-after')) || 3;
-                  await new Promise(r => setTimeout(r, Math.min(retryAfter * 1000, 10000)));
+                  const retryAfter = Number(audioFetch.headers.get('retry-after')) || 2;
+                  await new Promise(r => setTimeout(r, Math.min(retryAfter * 1000, 3000)));
                   continue;
                 }
               }
@@ -528,8 +528,7 @@ async function startServer() {
             }
 
             if (streamAttempt < maxStreamAttempts) {
-              const delay = Math.min(2000 + (streamAttempt * 1500), 8000);
-              await new Promise(r => setTimeout(r, delay));
+              await new Promise(r => setTimeout(r, 1500));
             }
           }
         }
@@ -538,120 +537,10 @@ async function startServer() {
       }
     }
 
-    // Pipeline 2: Cobalt public API fallback
-    try {
-      const cobaltInstances = [
-        'https://cobalt-api.kwi.li',
-        'https://api.cobalt.tools',
-        'https://co.wuk.sh',
-      ];
-
-      for (const instance of cobaltInstances) {
-        try {
-          const cobRes = await fetch(`${instance}/`, {
-            method: 'POST',
-            headers: {
-              'Accept': 'application/json',
-              'Content-Type': 'application/json',
-            },
-            body: JSON.stringify({
-              url: `https://www.youtube.com/watch?v=${videoId}`,
-              downloadMode: 'audio',
-              audioFormat: 'mp3',
-            }),
-            signal: AbortSignal.timeout(6000),
-          });
-
-          if (cobRes.ok) {
-            const cobData = (await cobRes.json()) as any;
-            const link = cobData.url || cobData.link;
-            if (link) {
-              const audioFetch = await fetch(link);
-              if (audioFetch.ok) {
-                const mp3Buffer = Buffer.from(await audioFetch.arrayBuffer());
-                await new Promise<void>((resolve, reject) => {
-                  const ffmpeg = spawn('ffmpeg', [
-                    '-y',
-                    '-i', 'pipe:0',
-                    '-vn',
-                    '-ac', '1',
-                    '-ar', '16000',
-                    '-f', 'wav',
-                    wavPath,
-                  ]);
-                  ffmpeg.stdin.end(mp3Buffer);
-                  ffmpeg.on('close', (code) => {
-                    if (code === 0 && fs.existsSync(wavPath) && fs.statSync(wavPath).size > 1000) {
-                      resolve();
-                    } else {
-                      reject(new Error(`ffmpeg exit code ${code}`));
-                    }
-                  });
-                  ffmpeg.on('error', reject);
-                });
-
-                if (fs.existsSync(wavPath) && fs.statSync(wavPath).size > 1000) {
-                  res.setHeader('Content-Type', 'audio/wav');
-                  return res.sendFile(wavPath);
-                }
-              }
-            }
-          }
-        } catch {}
-      }
-    } catch (cobErr: any) {
-      console.warn('Cobalt API pipeline warning:', cobErr?.message);
-    }
-
-    // Pipeline 2: yt-dlp local fallback
-    try {
-      const runDownload = (extraArgs: string[] = []) => {
-        return new Promise<void>((resolve, reject) => {
-          const args = [
-            '--no-warnings',
-            '--no-playlist',
-            ...extraArgs,
-            '-x',
-            '--audio-format', 'wav',
-            '--postprocessor-args', 'ffmpeg:-ac 1 -ar 16000',
-            '--max-filesize', '50M',
-            '-o', path.join(cacheDir, `${videoId}.%(ext)s`),
-            url
-          ];
-
-          const ytdlp = spawn('yt-dlp', args);
-
-          ytdlp.on('close', (code) => {
-            if (code === 0 && fs.existsSync(wavPath) && fs.statSync(wavPath).size > 1000) {
-              resolve();
-            } else {
-              reject(new Error(`yt-dlp exited with code ${code}`));
-            }
-          });
-
-          ytdlp.on('error', reject);
-        });
-      };
-
-      try {
-        await runDownload();
-      } catch {
-        await runDownload(['--extractor-args', 'youtube:player_client=android,mweb,web']);
-      }
-
-      if (fs.existsSync(wavPath) && fs.statSync(wavPath).size > 1000) {
-        res.setHeader('Content-Type', 'audio/wav');
-        return res.sendFile(wavPath);
-      } else {
-        throw new Error('Файл аудио не был сформирован');
-      }
-    } catch (err: any) {
-      console.warn('YouTube audio download status:', err?.message || 'Download unavailable');
-      if (!res.headersSent) {
-        res.status(400).json({ 
-          error: 'Не удалось извлечь аудиодорожку с YouTube для этого видео. Попробуйте другое видео или вставьте .srt файл.' 
-        });
-      }
+    if (!res.headersSent) {
+      return res.status(502).json({
+        error: 'Не удалось извлечь аудиодорожку с YouTube через RapidAPI. Попробуйте еще раз или используйте другое видео.'
+      });
     }
   });
 
@@ -965,10 +854,10 @@ async function startServer() {
           audioBuffer = fs.readFileSync(mp3Path);
           contentType = 'audio/mpeg';
         } else {
-          // Trigger audio extraction for YouTube with 120s timeout for longer videos
+          // Trigger audio extraction for YouTube with 35s timeout to avoid 504 gateway timeout
           try {
             const ytAudioRes = await fetch(`http://localhost:${PORT}/api/youtube/audio?id=${videoId}`, {
-              signal: AbortSignal.timeout(120000),
+              signal: AbortSignal.timeout(35000),
             });
             if (ytAudioRes.ok) {
               const arrayBuf = await ytAudioRes.arrayBuffer();
@@ -977,6 +866,9 @@ async function startServer() {
                 const respType = ytAudioRes.headers.get('content-type');
                 contentType = respType && respType.startsWith('audio/') ? respType : 'audio/mpeg';
               }
+            } else {
+              const errBody = await ytAudioRes.json().catch(() => null);
+              console.warn(`[Deepgram YouTube extraction] ytAudioRes returned ${ytAudioRes.status}:`, errBody?.error);
             }
           } catch (fetchErr: any) {
             console.warn('Deepgram YouTube extraction warning:', fetchErr?.message);
