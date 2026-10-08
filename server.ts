@@ -87,6 +87,34 @@ function splitSentenceInHalf(words: any[], maxWords = 10, maxDuration = 4.8, dep
   return [...splitSentenceInHalf(left, maxWords, maxDuration, depth + 1), ...splitSentenceInHalf(right, maxWords, maxDuration, depth + 1)];
 }
 
+// Preserve verbatim acoustic words when the language model auto-corrects dialect / colloquial speech (e.g. Scouse "me" -> "my")
+function getVerbatimWord(w: any): string {
+  const raw = (w.word || '').trim();
+  const punct = (w.punctuated_word || w.word || '').trim();
+  if (!punct) return raw;
+  if (!raw) return punct;
+
+  const rawClean = raw.toLowerCase().replace(/[^\w']/g, '');
+  const punctClean = punct.toLowerCase().replace(/[^\w']/g, '');
+
+  // If the language model auto-corrected dialect / colloquial speech to a different root word (e.g. "me" -> "my", "gonna" -> "going to")
+  if (rawClean && punctClean && rawClean !== punctClean) {
+    const isCapitalized = /^[A-Z]/.test(punct);
+    const trailingPunctMatch = punct.match(/[^\w']+$/);
+    const trailingPunct = trailingPunctMatch ? trailingPunctMatch[0] : '';
+    const leadingPunctMatch = punct.match(/^[^\w']+/);
+    const leadingPunct = leadingPunctMatch ? leadingPunctMatch[0] : '';
+
+    let finalWord = raw;
+    if (isCapitalized) {
+      finalWord = finalWord.charAt(0).toUpperCase() + finalWord.slice(1);
+    }
+    return leadingPunct + finalWord + trailingPunct;
+  }
+
+  return punct;
+}
+
 // Convert Deepgram output into precision segments:
 // 1. Group words by grammatical boundaries, speaker changes, and acoustic silence gaps.
 // 2. Strict protection against merging across pauses > 0.45s or across different speakers.
@@ -191,7 +219,7 @@ function formatDeepgramToSegments(data: any): DeepgramSegmentData[] {
 
   // Phase 5: Map into DeepgramSegmentData with lead-in and lead-out acoustic padding
   return cleanedCues.map((cue, idx) => {
-    const text = cue.map(w => w.punctuated_word || w.word).join(' ').trim();
+    const text = cue.map(w => getVerbatimWord(w)).join(' ').trim();
     const rawStart = cue[0].start;
     const rawEnd = cue[cue.length - 1].end;
 
@@ -208,7 +236,7 @@ function formatDeepgramToSegments(data: any): DeepgramSegmentData[] {
       words: text.split(/\s+/).filter(Boolean),
       wordTimings: cue.map((w: any) => ({
         word: (w.word || '').trim(),
-        punctuatedWord: (w.punctuated_word || w.word || '').trim(),
+        punctuatedWord: getVerbatimWord(w),
         start: Math.round(w.start * 100) / 100,
         end: Math.round(w.end * 100) / 100,
         confidence: typeof w.confidence === 'number' ? Math.round(w.confidence * 100) / 100 : undefined,
@@ -878,7 +906,7 @@ async function startServer() {
 
       // 3. Direct audio URL via JSON payload
       if (!audioBuffer && parsedBody && parsedBody.audioUrl) {
-        const deepgramUrl = 'https://api.deepgram.com/v1/listen?model=nova-3&smart_format=true&punctuate=true&paragraphs=true&utterances=true&diarize=true';
+        const deepgramUrl = 'https://api.deepgram.com/v1/listen?model=nova-3&smart_format=true&punctuate=true&paragraphs=true&utterances=true&diarize=true&filler_words=true&keyterm=me:2';
         const dgRes = await fetch(deepgramUrl, {
           method: 'POST',
           headers: {
@@ -910,7 +938,7 @@ async function startServer() {
       }
 
       // Call Deepgram Nova-3 API with binary audio buffer (utterances + paragraphs + word timings)
-      const deepgramUrl = 'https://api.deepgram.com/v1/listen?model=nova-3&smart_format=true&punctuate=true&paragraphs=true&utterances=true&diarize=true';
+      const deepgramUrl = 'https://api.deepgram.com/v1/listen?model=nova-3&smart_format=true&punctuate=true&paragraphs=true&utterances=true&diarize=true&filler_words=true&keyterm=me:2';
       const dgRes = await fetch(deepgramUrl, {
         method: 'POST',
         headers: {
