@@ -692,200 +692,150 @@ app.all(['/api/youtube/transcribe', '/api/youtube/transcript'], async (req, res)
   });
 });
 
-// Helper function to extract audio buffer for Deepgram transcription on Vercel Serverless
+// Helper function to extract audio buffer for Deepgram transcription on Vercel Serverless (Parallel Race Strategy)
 async function getYouTubeAudioBuffer(videoId: string): Promise<{ buffer: Buffer; contentType: string } | null> {
   const RAPID_KEY = (process.env.RAPIDAPI_KEY || '').trim().replace(/^["']|["']$/g, '');
   const targetUrl = `https://www.youtube.com/watch?v=${videoId}`;
 
-  if (RAPID_KEY) {
-    let downloadLink: string | null = null;
-
-    // List of popular RapidAPI YouTube MP3 converter endpoints
-    const rapidEndpoints = [
-      {
-        host: 'youtube-mp36.p.rapidapi.com',
-        url: `https://youtube-mp36.p.rapidapi.com/dl?id=${videoId}`,
-        extractLink: (data: any) => data?.link || (data?.status === 'ok' ? data?.link : null),
+  // 1. High-speed Direct Stream Extraction (Cobalt, Piped, Invidious in parallel)
+  const fetchFromDirectStreams = async (): Promise<{ buffer: Buffer; contentType: string } | null> => {
+    const tasks = [
+      // Task A: Cobalt API
+      async () => {
+        const cobaltHosts = ['https://cobalt-api.kwi.li', 'https://api.cobalt.tools', 'https://co.wuk.sh'];
+        for (const host of cobaltHosts) {
+          try {
+            const cob = await fetch(`${host}/`, {
+              method: 'POST',
+              headers: { 'Accept': 'application/json', 'Content-Type': 'application/json' },
+              body: JSON.stringify({ url: targetUrl, downloadMode: 'audio', audioFormat: 'mp3' }),
+              signal: AbortSignal.timeout(5000),
+            });
+            if (cob.ok) {
+              const data = (await cob.json().catch(() => null)) as any;
+              const link = data?.url || data?.link;
+              if (link) {
+                const stream = await fetch(link, { signal: AbortSignal.timeout(12000) });
+                if (stream.ok) {
+                  const buf = await stream.arrayBuffer();
+                  if (buf.byteLength > 1000) return { buffer: Buffer.from(buf), contentType: 'audio/mpeg' };
+                }
+              }
+            }
+          } catch {}
+        }
+        return null;
       },
-      {
-        host: 'youtube-mp310.p.rapidapi.com',
-        url: `https://youtube-mp310.p.rapidapi.com/download/mp3?url=${encodeURIComponent(targetUrl)}`,
-        extractLink: (data: any) => data?.downloadUrl || data?.url || data?.link,
+      // Task B: Piped API
+      async () => {
+        const pipedHosts = ['https://pipedapi.kavin.rocks', 'https://api.piped.privacydev.net', 'https://pipedapi.colossal.ro'];
+        for (const host of pipedHosts) {
+          try {
+            const res = await fetch(`${host}/streams/${videoId}`, { signal: AbortSignal.timeout(4000) });
+            if (res.ok) {
+              const data = (await res.json().catch(() => null)) as any;
+              const audioStream = data?.audioStreams?.[0];
+              if (audioStream?.url) {
+                const stream = await fetch(audioStream.url, {
+                  headers: { 'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36' },
+                  signal: AbortSignal.timeout(10000),
+                });
+                if (stream.ok) {
+                  const buf = await stream.arrayBuffer();
+                  if (buf.byteLength > 1000) return { buffer: Buffer.from(buf), contentType: audioStream.mimeType || 'audio/webm' };
+                }
+              }
+            }
+          } catch {}
+        }
+        return null;
       },
-      {
-        host: 'youtube-mp3-downloader2.p.rapidapi.com',
-        url: `https://youtube-mp3-downloader2.p.rapidapi.com/ytmp3?url=${encodeURIComponent(targetUrl)}`,
-        extractLink: (data: any) => data?.link || data?.url || data?.downloadUrl,
-      },
-      {
-        host: 'youtube-downloader26.p.rapidapi.com',
-        url: `https://youtube-downloader26.p.rapidapi.com/youtube?id=${videoId}`,
-        extractLink: (data: any) => data?.link || data?.download_url || data?.url,
-      },
-      {
-        host: 'youtube-mp3-download-v2.p.rapidapi.com',
-        url: `https://youtube-mp3-download-v2.p.rapidapi.com/dl?id=${videoId}`,
-        extractLink: (data: any) => data?.link || data?.url,
+      // Task C: Invidious API
+      async () => {
+        const invHosts = ['https://inv.tux.pizza', 'https://invidious.nerdvpn.de', 'https://invidious.drgdm.in'];
+        for (const host of invHosts) {
+          try {
+            const res = await fetch(`${host}/api/v1/videos/${videoId}`, { signal: AbortSignal.timeout(4000) });
+            if (res.ok) {
+              const data = (await res.json().catch(() => null)) as any;
+              const fmt = data?.adaptiveFormats?.find((f: any) => f.type && f.type.includes('audio/'));
+              if (fmt?.url) {
+                const stream = await fetch(fmt.url, {
+                  headers: { 'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36' },
+                  signal: AbortSignal.timeout(10000),
+                });
+                if (stream.ok) {
+                  const buf = await stream.arrayBuffer();
+                  if (buf.byteLength > 1000) return { buffer: Buffer.from(buf), contentType: fmt.type || 'audio/webm' };
+                }
+              }
+            }
+          } catch {}
+        }
+        return null;
       },
     ];
 
-    for (const ep of rapidEndpoints) {
-      if (downloadLink) break;
-      try {
-        const rapidRes = await fetch(ep.url, {
+    const results = await Promise.allSettled(tasks.map(fn => fn()));
+    for (const r of results) {
+      if (r.status === 'fulfilled' && r.value) return r.value;
+    }
+    return null;
+  };
+
+  // 2. RapidAPI Rapid Polling Strategy (Interval reduced to 1000ms for fast turnaround)
+  const fetchFromRapidApi = async (): Promise<{ buffer: Buffer; contentType: string } | null> => {
+    if (!RAPID_KEY) return null;
+    try {
+      let downloadLink: string | null = null;
+      for (let pollAttempt = 1; pollAttempt <= 8; pollAttempt++) {
+        const rapidRes = await fetch(`https://youtube-mp310.p.rapidapi.com/download/mp3?url=${encodeURIComponent(targetUrl)}`, {
           headers: {
-            'x-rapidapi-host': ep.host,
+            'x-rapidapi-host': 'youtube-mp310.p.rapidapi.com',
             'x-rapidapi-key': RAPID_KEY,
             'Accept': 'application/json',
           },
           signal: AbortSignal.timeout(12000),
-        });
+        }).catch(() => null);
 
-        // 401/403 means user's RAPIDAPI_KEY is not subscribed to this host -> skip immediately
-        if (rapidRes.status === 401 || rapidRes.status === 403 || rapidRes.status === 404) {
-          continue;
-        }
+        if (rapidRes?.status === 401 || rapidRes?.status === 403) break;
 
-        if (rapidRes.ok) {
+        if (rapidRes?.ok) {
           const data = (await rapidRes.json().catch(() => null)) as any;
-          if (data) {
-            const extracted = ep.extractLink(data);
-            if (extracted && typeof extracted === 'string' && extracted.startsWith('http')) {
-              downloadLink = extracted;
-              break;
-            }
+          const extracted = data?.downloadUrl || data?.url || data?.link;
+          if (extracted && typeof extracted === 'string' && extracted.startsWith('http')) {
+            downloadLink = extracted;
+            break;
           }
         }
-      } catch (err: any) {
-        console.warn(`RapidAPI host ${ep.host} error:`, err?.message);
+
+        if (pollAttempt < 8) await new Promise(r => setTimeout(r, 1000));
       }
-    }
 
-    if (downloadLink) {
-      for (let fetchAttempt = 1; fetchAttempt <= 3; fetchAttempt++) {
-        try {
-          const streamRes = await fetch(downloadLink, {
-            headers: {
-              'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36',
-              'Accept': '*/*',
-            },
-            signal: AbortSignal.timeout(35000),
-          });
-          if (streamRes.status >= 200 && streamRes.status < 300) {
-            const arrayBuf = await streamRes.arrayBuffer();
-            if (arrayBuf.byteLength > 1000) {
-              return {
-                buffer: Buffer.from(arrayBuf),
-                contentType: 'audio/mpeg',
-              };
-            }
-          }
-        } catch (fetchErr: any) {
-          console.warn(`Audio stream fetch attempt ${fetchAttempt} error:`, fetchErr?.message);
-        }
-        if (fetchAttempt < 3) await new Promise(r => setTimeout(r, 1200));
-      }
-    }
-  }
-
-  // Fallback 1: Piped API
-  try {
-    const pipedInstances = [
-      'https://pipedapi.kavin.rocks',
-      'https://api.piped.privacydev.net',
-      'https://pipedapi.colossal.ro',
-      'https://pipedapi.adminforge.de',
-    ];
-    for (const instance of pipedInstances) {
-      try {
-        const pipedRes = await fetch(`${instance}/streams/${videoId}`, { signal: AbortSignal.timeout(5000) });
-        if (pipedRes.ok) {
-          const pipedData = (await pipedRes.json()) as any;
-          const stream = pipedData?.audioStreams?.[0];
-          if (stream?.url) {
-            const audioFetch = await fetch(stream.url, {
-              headers: { 'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36' },
-              signal: AbortSignal.timeout(10000),
-            });
-            if (audioFetch.status >= 200 && audioFetch.status < 300) {
-              const arrayBuf = await audioFetch.arrayBuffer();
-              if (arrayBuf.byteLength > 1000) {
-                return {
-                  buffer: Buffer.from(arrayBuf),
-                  contentType: stream.mimeType || 'audio/webm',
-                };
-              }
-            }
-          }
-        }
-      } catch {}
-    }
-  } catch {}
-
-  // Fallback 2: Invidious API
-  try {
-    const invidiousInstances = ['https://inv.tux.pizza', 'https://invidious.nerdvpn.de', 'https://invidious.drgdm.in'];
-    for (const inv of invidiousInstances) {
-      try {
-        const invRes = await fetch(`${inv}/api/v1/videos/${videoId}`, { signal: AbortSignal.timeout(5000) });
-        if (invRes.ok) {
-          const invData = (await invRes.json()) as any;
-          const format = invData?.adaptiveFormats?.find((f: any) => f.type && f.type.includes('audio/'));
-          if (format?.url) {
-            const streamFetch = await fetch(format.url, {
-              headers: { 'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36' },
-              signal: AbortSignal.timeout(10000),
-            });
-            if (streamFetch.status >= 200 && streamFetch.status < 300) {
-              const arrayBuf = await streamFetch.arrayBuffer();
-              if (arrayBuf.byteLength > 1000) {
-                return {
-                  buffer: Buffer.from(arrayBuf),
-                  contentType: format.type || 'audio/webm',
-                };
-              }
-            }
-          }
-        }
-      } catch {}
-    }
-  } catch {}
-
-  // Fallback 3: Cobalt API
-  try {
-    const cobaltInstances = ['https://cobalt-api.kwi.li', 'https://api.cobalt.tools', 'https://co.wuk.sh'];
-    for (const instance of cobaltInstances) {
-      try {
-        const cobRes = await fetch(`${instance}/`, {
-          method: 'POST',
-          headers: { 'Accept': 'application/json', 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            url: `https://www.youtube.com/watch?v=${videoId}`,
-            downloadMode: 'audio',
-            audioFormat: 'mp3',
-          }),
-          signal: AbortSignal.timeout(6000),
+      if (downloadLink) {
+        const streamRes = await fetch(downloadLink, {
+          headers: { 'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64)' },
+          signal: AbortSignal.timeout(25000),
         });
-
-        if (cobRes.ok) {
-          const cobData = (await cobRes.json()) as any;
-          const link = cobData.url || cobData.link;
-          if (link) {
-            const audioFetch = await fetch(link, { signal: AbortSignal.timeout(12000) });
-            if (audioFetch.status >= 200 && audioFetch.status < 300) {
-              const arrayBuf = await audioFetch.arrayBuffer();
-              if (arrayBuf.byteLength > 1000) {
-                return {
-                  buffer: Buffer.from(arrayBuf),
-                  contentType: 'audio/mpeg',
-                };
-              }
-            }
+        if (streamRes.ok) {
+          const arrayBuf = await streamRes.arrayBuffer();
+          if (arrayBuf.byteLength > 1000) {
+            return { buffer: Buffer.from(arrayBuf), contentType: 'audio/mpeg' };
           }
         }
-      } catch {}
-    }
-  } catch {}
+      }
+    } catch {}
+    return null;
+  };
+
+  // Execute Direct Streams and RapidAPI in parallel race
+  const [directRes, rapidRes] = await Promise.allSettled([
+    fetchFromDirectStreams(),
+    fetchFromRapidApi(),
+  ]);
+
+  if (directRes.status === 'fulfilled' && directRes.value) return directRes.value;
+  if (rapidRes.status === 'fulfilled' && rapidRes.value) return rapidRes.value;
 
   return null;
 }
