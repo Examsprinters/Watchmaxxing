@@ -42,17 +42,18 @@ interface DeepgramSegmentData {
 }
 
 // Cut long sentence in half near the center, respecting natural clause punctuation, never leaving orphans
-function splitSentenceInHalf(words: any[], maxWords = 10, maxDuration = 4.8): any[][] {
+function splitSentenceInHalf(words: any[], maxWords = 10, maxDuration = 4.8, depth = 0): any[][] {
   if (!words || words.length === 0) return [];
+  if (words.length <= 1 || depth > 10) return [words];
   const duration = words[words.length - 1].end - words[0].start;
   if (words.length <= maxWords && duration <= maxDuration) {
     return [words];
   }
 
   // Cut roughly in half (between 35% and 65% of words)
-  const mid = Math.floor(words.length / 2);
-  const minSplit = Math.max(2, Math.floor(words.length * 0.35));
-  const maxSplit = Math.min(words.length - 2, Math.ceil(words.length * 0.65));
+  const mid = Math.max(1, Math.min(words.length - 1, Math.floor(words.length / 2)));
+  const minSplit = words.length <= 4 ? 1 : Math.max(1, Math.floor(words.length * 0.35));
+  const maxSplit = words.length <= 4 ? words.length - 1 : Math.min(words.length - 1, Math.ceil(words.length * 0.65));
 
   let bestSplit = mid;
   let bestScore = -Infinity;
@@ -82,10 +83,18 @@ function splitSentenceInHalf(words: any[], maxWords = 10, maxDuration = 4.8): an
     }
   }
 
+  if (bestSplit <= 0 || bestSplit >= words.length) {
+    bestSplit = mid;
+  }
+
   const left = words.slice(0, bestSplit);
   const right = words.slice(bestSplit);
 
-  return [...splitSentenceInHalf(left, maxWords, maxDuration), ...splitSentenceInHalf(right, maxWords, maxDuration)];
+  if (left.length === 0 || right.length === 0) {
+    return [words];
+  }
+
+  return [...splitSentenceInHalf(left, maxWords, maxDuration, depth + 1), ...splitSentenceInHalf(right, maxWords, maxDuration, depth + 1)];
 }
 
 // Convert Deepgram output into precision segments:
@@ -369,9 +378,18 @@ app.all('/api/youtube/audio', async (req, res) => {
         }
       }
 
-      // Fetch and stream audio with automatic retry on cold conversion (502 / 504 / timeout)
+      // Fetch and stream audio with automatic retry on cold conversion (502 / 504 / timeout / long conversion)
       if (audioDownloadUrl) {
-        for (let streamAttempt = 1; streamAttempt <= 3; streamAttempt++) {
+        const maxStreamAttempts = 8;
+        const streamOverallStart = Date.now();
+        const maxStreamTotalTime = 110000;
+
+        for (let streamAttempt = 1; streamAttempt <= maxStreamAttempts; streamAttempt++) {
+          if (Date.now() - streamOverallStart > maxStreamTotalTime) {
+            console.warn(`[Audio Stream] Conversion wait timeout limit reached (${maxStreamTotalTime}ms)`);
+            break;
+          }
+
           const streamStart = Date.now();
           try {
             const audioFetch = await fetch(audioDownloadUrl, {
@@ -379,7 +397,7 @@ app.all('/api/youtube/audio', async (req, res) => {
                 'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36',
                 'Accept': '*/*',
               },
-              signal: AbortSignal.timeout(35000),
+              signal: AbortSignal.timeout(45000),
             });
 
             if (audioFetch.ok && audioFetch.body) {
@@ -389,16 +407,20 @@ app.all('/api/youtube/audio', async (req, res) => {
               return Readable.fromWeb(audioFetch.body as any).pipe(res);
             } else {
               const elapsed = Date.now() - streamStart;
-              console.warn(`[Audio Stream] Provider returned ${audioFetch.status}, Attempt: ${streamAttempt}/3, Elapsed: ${elapsed}ms`);
-              if (audioFetch.status === 404) break;
+              console.info(`[Audio Stream] Provider returned ${audioFetch.status}, Attempt: ${streamAttempt}/${maxStreamAttempts}, Elapsed: ${elapsed}ms`);
+              if (audioFetch.status === 404 || audioFetch.status === 400) break;
+              if (audioFetch.status === 429) {
+                const retryAfter = Number(audioFetch.headers.get('retry-after')) || 3;
+                await new Promise(r => setTimeout(r, Math.min(retryAfter * 1000, 10000)));
+                continue;
+              }
             }
           } catch (streamErr: any) {
-            console.warn(`[Audio Stream] Attempt ${streamAttempt}/3 error: ${streamErr?.message}`);
+            console.info(`[Audio Stream] Attempt ${streamAttempt}/${maxStreamAttempts} in-progress/waiting: ${streamErr?.message}`);
           }
 
-          if (streamAttempt < 3) {
-            // Cold conversion is processing in background upstream; wait before retrying
-            const delay = streamAttempt * 1500;
+          if (streamAttempt < maxStreamAttempts) {
+            const delay = Math.min(2000 + (streamAttempt * 1500), 8000);
             await new Promise(r => setTimeout(r, delay));
           }
         }
@@ -773,7 +795,16 @@ app.post('/api/deepgram/transcribe', async (req, res) => {
 
     // Download audio into buffer directly on Vercel with retry (handles cold-conversion 502/timeout from remote converter)
     if (targetAudioUrl && !audioBuffer) {
-      for (let attempt = 1; attempt <= 3; attempt++) {
+      const maxDlAttempts = 8;
+      const dlStart = Date.now();
+      const maxDlTime = 110000;
+
+      for (let attempt = 1; attempt <= maxDlAttempts; attempt++) {
+        if (Date.now() - dlStart > maxDlTime) {
+          console.warn(`[Deepgram Audio Fetch] Max download time exceeded (${maxDlTime}ms)`);
+          break;
+        }
+
         const t0 = Date.now();
         try {
           const audioFetch = await fetch(targetAudioUrl, {
@@ -781,7 +812,7 @@ app.post('/api/deepgram/transcribe', async (req, res) => {
               'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36',
               'Accept': '*/*',
             },
-            signal: AbortSignal.timeout(35000),
+            signal: AbortSignal.timeout(45000),
           });
           if (audioFetch.ok) {
             audioBuffer = Buffer.from(await audioFetch.arrayBuffer());
@@ -789,14 +820,20 @@ app.post('/api/deepgram/transcribe', async (req, res) => {
             break;
           } else {
             const elapsed = Date.now() - t0;
-            console.warn(`[Deepgram Audio Fetch] Target audio returned ${audioFetch.status}, Attempt: ${attempt}/3, Elapsed: ${elapsed}ms`);
-            if (audioFetch.status === 404) break;
+            console.info(`[Deepgram Audio Fetch] Target audio returned ${audioFetch.status}, Attempt: ${attempt}/${maxDlAttempts}, Elapsed: ${elapsed}ms`);
+            if (audioFetch.status === 404 || audioFetch.status === 400) break;
+            if (audioFetch.status === 429) {
+              const retryAfter = Number(audioFetch.headers.get('retry-after')) || 3;
+              await new Promise(r => setTimeout(r, Math.min(retryAfter * 1000, 10000)));
+              continue;
+            }
           }
         } catch (dlErr: any) {
-          console.warn(`[Deepgram Audio Fetch] Attempt ${attempt}/3 error: ${dlErr?.message}`);
+          console.info(`[Deepgram Audio Fetch] Attempt ${attempt}/${maxDlAttempts} error: ${dlErr?.message}`);
         }
-        if (!audioBuffer && attempt < 3) {
-          await new Promise(r => setTimeout(r, attempt * 1500));
+        if (!audioBuffer && attempt < maxDlAttempts) {
+          const delay = Math.min(2000 + (attempt * 1500), 8000);
+          await new Promise(r => setTimeout(r, delay));
         }
       }
     }

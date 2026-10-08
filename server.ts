@@ -32,17 +32,18 @@ interface DeepgramSegmentData {
 }
 
 // Cut long sentence in half near the center, respecting natural clause punctuation, never leaving orphans
-function splitSentenceInHalf(words: any[], maxWords = 10, maxDuration = 4.8): any[][] {
+function splitSentenceInHalf(words: any[], maxWords = 10, maxDuration = 4.8, depth = 0): any[][] {
   if (!words || words.length === 0) return [];
+  if (words.length <= 1 || depth > 10) return [words];
   const duration = words[words.length - 1].end - words[0].start;
   if (words.length <= maxWords && duration <= maxDuration) {
     return [words];
   }
 
   // Cut roughly in half (between 35% and 65% of words)
-  const mid = Math.floor(words.length / 2);
-  const minSplit = Math.max(2, Math.floor(words.length * 0.35));
-  const maxSplit = Math.min(words.length - 2, Math.ceil(words.length * 0.65));
+  const mid = Math.max(1, Math.min(words.length - 1, Math.floor(words.length / 2)));
+  const minSplit = words.length <= 4 ? 1 : Math.max(1, Math.floor(words.length * 0.35));
+  const maxSplit = words.length <= 4 ? words.length - 1 : Math.min(words.length - 1, Math.ceil(words.length * 0.65));
 
   let bestSplit = mid;
   let bestScore = -Infinity;
@@ -72,10 +73,18 @@ function splitSentenceInHalf(words: any[], maxWords = 10, maxDuration = 4.8): an
     }
   }
 
+  if (bestSplit <= 0 || bestSplit >= words.length) {
+    bestSplit = mid;
+  }
+
   const left = words.slice(0, bestSplit);
   const right = words.slice(bestSplit);
 
-  return [...splitSentenceInHalf(left, maxWords, maxDuration), ...splitSentenceInHalf(right, maxWords, maxDuration)];
+  if (left.length === 0 || right.length === 0) {
+    return [words];
+  }
+
+  return [...splitSentenceInHalf(left, maxWords, maxDuration, depth + 1), ...splitSentenceInHalf(right, maxWords, maxDuration, depth + 1)];
 }
 
 // Convert Deepgram output into precision segments:
@@ -452,9 +461,18 @@ async function startServer() {
           }
         }
 
-        // Stream directly to client with zero-buffer latency + parallel disk cache (with retry on cold conversion)
+        // Stream directly to client with zero-buffer latency + parallel disk cache (with retry on cold conversion / long video processing)
         if (audioDownloadUrl) {
-          for (let streamAttempt = 1; streamAttempt <= 3; streamAttempt++) {
+          const maxStreamAttempts = 8;
+          const streamOverallStart = Date.now();
+          const maxStreamTotalTime = 110000; // up to 110s total conversion wait time
+
+          for (let streamAttempt = 1; streamAttempt <= maxStreamAttempts; streamAttempt++) {
+            if (Date.now() - streamOverallStart > maxStreamTotalTime) {
+              console.warn(`[Server Audio Stream] Conversion timeout limit exceeded (${maxStreamTotalTime}ms) for video ${videoId}`);
+              break;
+            }
+
             const streamStart = Date.now();
             try {
               const audioFetch = await fetch(audioDownloadUrl, {
@@ -477,6 +495,11 @@ async function startServer() {
                 nodeStream.pipe(res);
                 nodeStream.pipe(fileStream);
 
+                nodeStream.on('error', (err) => {
+                  console.warn('[Server Audio Stream] nodeStream error:', err?.message);
+                  try { fileStream.destroy(); } catch {}
+                });
+
                 fileStream.on('finish', () => {
                   try {
                     if (fs.existsSync(tempMp3Path) && fs.statSync(tempMp3Path).size > 1000) {
@@ -492,15 +515,20 @@ async function startServer() {
                 return;
               } else {
                 const elapsed = Date.now() - streamStart;
-                console.warn(`[Server Audio Stream] Provider status ${audioFetch.status}, Attempt: ${streamAttempt}/3, Elapsed: ${elapsed}ms`);
-                if (audioFetch.status === 404) break;
+                console.info(`[Server Audio Stream] Provider status ${audioFetch.status}, Attempt: ${streamAttempt}/${maxStreamAttempts}, Elapsed: ${elapsed}ms`);
+                if (audioFetch.status === 404 || audioFetch.status === 400) break;
+                if (audioFetch.status === 429) {
+                  const retryAfter = Number(audioFetch.headers.get('retry-after')) || 3;
+                  await new Promise(r => setTimeout(r, Math.min(retryAfter * 1000, 10000)));
+                  continue;
+                }
               }
             } catch (audioFetchErr: any) {
-              console.warn(`[Server Audio Stream] Attempt ${streamAttempt}/3 error:`, audioFetchErr?.message);
+              console.info(`[Server Audio Stream] Attempt ${streamAttempt}/${maxStreamAttempts} in-progress/waiting: ${audioFetchErr?.message}`);
             }
 
-            if (streamAttempt < 3) {
-              const delay = streamAttempt * 1500;
+            if (streamAttempt < maxStreamAttempts) {
+              const delay = Math.min(2000 + (streamAttempt * 1500), 8000);
               await new Promise(r => setTimeout(r, delay));
             }
           }
@@ -937,10 +965,10 @@ async function startServer() {
           audioBuffer = fs.readFileSync(mp3Path);
           contentType = 'audio/mpeg';
         } else {
-          // Trigger audio extraction for YouTube with 90s timeout for longer videos
+          // Trigger audio extraction for YouTube with 120s timeout for longer videos
           try {
             const ytAudioRes = await fetch(`http://localhost:${PORT}/api/youtube/audio?id=${videoId}`, {
-              signal: AbortSignal.timeout(90000),
+              signal: AbortSignal.timeout(120000),
             });
             if (ytAudioRes.ok) {
               const arrayBuf = await ytAudioRes.arrayBuffer();
