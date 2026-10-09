@@ -189,7 +189,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
           </div>
 
           {/* Default Playback Speed */}
-          <div className="pt-1">
+          <div className="pt-1 pb-3 border-b border-black/[0.06]">
             <div className="text-sm font-semibold text-slate-900 mb-2">Скорость воспроизведения по умолчанию</div>
             <div className="flex gap-2">
               {[0.75, 1.0, 1.25].map(speed => (
@@ -205,6 +205,104 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   {speed}x
                 </button>
               ))}
+            </div>
+          </div>
+
+          {/* API Keys Configuration (Only RapidAPI, Deepgram, OMDb) */}
+          <div className="pt-1 space-y-3">
+            <div className="flex items-center justify-between">
+              <div className="text-sm font-semibold text-slate-900">Ключи сервисов</div>
+              <span className="text-[10px] text-slate-400 bg-black/[0.04] px-2 py-0.5 rounded-full font-mono">Опционально</span>
+            </div>
+            
+            {/* Deepgram API Key */}
+            <div className="space-y-1">
+              <div className="flex items-center justify-between text-xs">
+                <span className="font-medium text-slate-700">Deepgram API Key (Распознавание речи Nova-3)</span>
+                <a 
+                  href="https://console.deepgram.com" 
+                  target="_blank" 
+                  rel="noopener noreferrer"
+                  className="text-blue-600 hover:underline text-[11px]"
+                >
+                  deepgram.com
+                </a>
+              </div>
+              <p className="text-[11px] text-slate-400 font-normal">
+                Для высокоточного распознавания речи Nova-3 с таймингами слов и пунктуацией.
+              </p>
+              <input
+                type="password"
+                defaultValue={typeof window !== 'undefined' ? localStorage.getItem('deepgram_api_key') || '' : ''}
+                onChange={(e) => {
+                  try {
+                    if (e.target.value.trim()) localStorage.setItem('deepgram_api_key', e.target.value.trim());
+                    else localStorage.removeItem('deepgram_api_key');
+                  } catch {}
+                }}
+                placeholder="Вставьте ключ Deepgram API..."
+                className="w-full px-3 py-1.5 text-xs bg-black/[0.03] border border-black/[0.08] rounded-xl text-slate-800 placeholder:text-slate-400 focus:outline-none focus:border-blue-500 font-mono"
+              />
+            </div>
+
+            {/* RapidAPI Key */}
+            <div className="space-y-1 pt-1">
+              <div className="flex items-center justify-between text-xs">
+                <span className="font-medium text-slate-700">RapidAPI Key (YouTube Captions & MP3)</span>
+                <a 
+                  href="https://rapidapi.com/belchiorarkad-FqvHs2EDOtP/api/youtube-captions" 
+                  target="_blank" 
+                  rel="noopener noreferrer"
+                  className="text-blue-600 hover:underline text-[11px]"
+                >
+                  youtube-captions
+                </a>
+              </div>
+              <p className="text-[11px] text-slate-400 font-normal">
+                Для извлечения субтитров (youtube-captions) и аудиодорожки с YouTube через RapidAPI.
+              </p>
+              <input
+                type="password"
+                defaultValue={typeof window !== 'undefined' ? localStorage.getItem('rapidapi_key') || '' : ''}
+                onChange={(e) => {
+                  try {
+                    if (e.target.value.trim()) localStorage.setItem('rapidapi_key', e.target.value.trim());
+                    else localStorage.removeItem('rapidapi_key');
+                  } catch {}
+                }}
+                placeholder="Вставьте ключ RapidAPI..."
+                className="w-full px-3 py-1.5 text-xs bg-black/[0.03] border border-black/[0.08] rounded-xl text-slate-800 placeholder:text-slate-400 focus:outline-none focus:border-blue-500 font-mono"
+              />
+            </div>
+
+            {/* OMDb API Key */}
+            <div className="space-y-1 pt-1">
+              <div className="flex items-center justify-between text-xs">
+                <span className="font-medium text-slate-700">OMDb API Key (Постеры и данные сериалов)</span>
+                <a 
+                  href="https://www.omdbapi.com/apikey.aspx" 
+                  target="_blank" 
+                  rel="noopener noreferrer"
+                  className="text-blue-600 hover:underline text-[11px]"
+                >
+                  omdbapi.com
+                </a>
+              </div>
+              <p className="text-[11px] text-slate-400 font-normal">
+                Для поиска сериалов, фильмов и загрузки оригинальных постеров IMDb/OMDb.
+              </p>
+              <input
+                type="password"
+                defaultValue={typeof window !== 'undefined' ? localStorage.getItem('omdb_api_key') || '' : ''}
+                onChange={(e) => {
+                  try {
+                    if (e.target.value.trim()) localStorage.setItem('omdb_api_key', e.target.value.trim());
+                    else localStorage.removeItem('omdb_api_key');
+                  } catch {}
+                }}
+                placeholder="Вставьте ключ OMDb API..."
+                className="w-full px-3 py-1.5 text-xs bg-black/[0.03] border border-black/[0.08] rounded-xl text-slate-800 placeholder:text-slate-400 focus:outline-none focus:border-blue-500 font-mono"
+              />
             </div>
           </div>
         </div>

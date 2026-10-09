@@ -8,7 +8,7 @@ import {
   ArrowRight
 } from 'lucide-react';
 import { TranscriptSegment, TranscribeProgress } from 'browser-whisper';
-import { extractYouTubeId, fetchYouTubeMeta, getYouTubeThumbnail, fetchYouTubeSubtitlesClientSide } from '../utils/youtubeService';
+import { extractYouTubeId, fetchYouTubeMeta, getYouTubeThumbnail } from '../utils/youtubeService';
 import { DictationSegment, Series, Lesson } from '../types/dictation';
 import { 
   checkBrowserWhisperCapabilities, 
@@ -222,7 +222,7 @@ export const AddYouTubeModal: React.FC<AddYouTubeModalProps> = ({
     input?.focus();
   };
 
-  // Primary Action: Speech recognition exclusively via Deepgram AI
+  // Primary Action: Fast server-side speech recognition & subtitle import
   const handlePrimaryTranscribe = async () => {
     if (!url.trim() || !videoId) {
       setError('Вставьте корректную ссылку на видео из YouTube');
@@ -243,7 +243,7 @@ export const AddYouTubeModal: React.FC<AddYouTubeModalProps> = ({
     setIsProcessing(true);
     setProcessStage('downloading_audio');
     setProgressPercent(15);
-    setStatusMessage('Извлечение аудиодорожки с YouTube...');
+    setStatusMessage('Загрузка аудиозаписи...');
     setLiveSegments([]);
     isCancelledRef.current = false;
 
@@ -255,12 +255,12 @@ export const AddYouTubeModal: React.FC<AddYouTubeModalProps> = ({
     try {
       if (isCancelledRef.current) return;
 
-      // Server-side speech recognition strictly via Deepgram AI (Nova-3)
+      // Fast server-side speech recognition via Deepgram Nova-3
       setProcessStage('processing');
-      setProgressPercent(45);
+      setProgressPercent(40);
       setStatusMessage('Распознавание речи через Deepgram AI...');
 
-      const dgRes = await fetch(`/api/deepgram/transcribe?videoId=${videoId}&url=${encodeURIComponent(url)}`, {
+      const dgRes = await fetch(`/api/deepgram/transcribe`, {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
@@ -273,19 +273,19 @@ export const AddYouTubeModal: React.FC<AddYouTubeModalProps> = ({
       if (!dgRes.ok) {
         let errJson: any = null;
         try { errJson = await dgRes.json(); } catch {}
-        throw new Error(errJson?.error || `Ошибка распознавания Deepgram (${dgRes.status})`);
+        throw new Error(errJson?.error || `Сервер распознавания вернул ошибку (${dgRes.status})`);
       }
 
       const dgData = await dgRes.json();
       if (!dgData?.segments || dgData.segments.length === 0) {
-        throw new Error('Deepgram не обнаружил речевых фрагментов в этом видео.');
+        throw new Error('Не удалось распознать речь в этом видео.');
       }
 
       if (isCancelledRef.current) return;
 
       setProcessStage('done');
       setProgressPercent(100);
-      setStatusMessage(`Готово! Deepgram распознал ${dgData.segments.length} фраз. Открываем плеер...`);
+      setStatusMessage(`Готово! Распознано ${dgData.segments.length} предложений. Открываем плеер...`);
 
       setTimeout(() => {
         onOpenYouTube({
@@ -300,8 +300,8 @@ export const AddYouTubeModal: React.FC<AddYouTubeModalProps> = ({
       }, 300);
     } catch (err: any) {
       if (smoothProgressTimerRef.current) clearInterval(smoothProgressTimerRef.current);
-      console.warn('Deepgram recognition error:', err);
-      setError(err?.message || 'Не удалось распознать видео через Deepgram.');
+      console.warn('Recognition error:', err);
+      setError(err?.message || 'Не удалось распознать видео. Попробуйте еще раз или используйте локальную обработку.');
       setProcessStage('idle');
       setIsProcessing(false);
     }
@@ -332,11 +332,13 @@ export const AddYouTubeModal: React.FC<AddYouTubeModalProps> = ({
       try {
         const audioRes = await fetch(`/api/youtube/audio?id=${videoId}&url=${encodeURIComponent(url)}`);
         if (!audioRes.ok) {
-          throw new Error('Не удалось извлечь звук видео');
+          let errJson: any = null;
+          try { errJson = await audioRes.json(); } catch {}
+          throw new Error(errJson?.error || 'Не удалось извлечь звук видео');
         }
         audioBlob = await audioRes.blob();
       } catch (e: any) {
-        throw new Error('Не удалось загрузить аудиодорожку для локального распознавания.');
+        throw new Error(e?.message || 'Не удалось загрузить аудиодорожку для локального распознавания.');
       }
 
       if (isCancelledRef.current || !audioBlob) return;

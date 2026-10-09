@@ -45,9 +45,14 @@ export function extractImdbId(input: string): string | null {
  */
 async function queryOmdb(params: Record<string, string>): Promise<any | null> {
   const query = new URLSearchParams(params).toString();
+  const userKey = typeof window !== 'undefined' ? localStorage.getItem('omdb_api_key') : null;
 
   try {
-    const res = await fetch(`/api/omdb?${query}`);
+    const headers: Record<string, string> = {};
+    if (userKey) {
+      headers['x-omdb-key'] = userKey;
+    }
+    const res = await fetch(`/api/omdb?${query}`, { headers });
     if (res.ok) {
       const data = await res.json();
       if (data && data.Response === 'True') {

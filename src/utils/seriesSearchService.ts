@@ -34,9 +34,14 @@ const detailsCache = new Map<string, any>();
  */
 async function fetchOmdb(params: Record<string, string>): Promise<any | null> {
   const queryBase = new URLSearchParams(params).toString();
+  const userKey = typeof window !== 'undefined' ? localStorage.getItem('omdb_api_key') : null;
 
   try {
-    const res = await fetch(`/api/omdb?${queryBase}`);
+    const headers: Record<string, string> = {};
+    if (userKey) {
+      headers['x-omdb-key'] = userKey;
+    }
+    const res = await fetch(`/api/omdb?${queryBase}`, { headers });
     if (res.ok) {
       const data = await res.json();
       return data;

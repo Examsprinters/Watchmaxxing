@@ -179,7 +179,7 @@ export function parseYouTubeTimedTextXml(xmlStr: string): Array<{ id: string; st
 
 /**
  * Fetches YouTube official or auto-generated subtitles directly in the browser
- * using YouTube timedtext XML API, Piped API, and public CORS proxies.
+ * using YouTube timedtext XML and public CORS proxies.
  * Works 100% on Vercel and all deployments without needing server binaries or yt-dlp.
  */
 export async function fetchYouTubeSubtitlesClientSide(videoId: string): Promise<Array<{ id: string; start: number; end: number; text: string }> | null> {
@@ -216,133 +216,9 @@ export async function fetchYouTubeSubtitlesClientSide(videoId: string): Promise<
     }
   }
 
-  // 2. Piped / Invidious API subtitle tracks
-  const pipedInstances = [
-    'https://pipedapi.kavin.rocks',
-    'https://api.piped.privacydev.net',
-    'https://pipedapi.colossal.ro',
-  ];
-
-  for (const instance of pipedInstances) {
-    try {
-      const pipedRes = await fetch(`${instance}/streams/${cleanId}`, { signal: AbortSignal.timeout(4000) });
-      if (pipedRes.ok) {
-        const pipedData = await pipedRes.json();
-        if (pipedData && Array.isArray(pipedData.subtitles) && pipedData.subtitles.length > 0) {
-          const subTrack = pipedData.subtitles.find((s: any) => s.code === 'en' || s.code?.includes('en')) || pipedData.subtitles[0];
-          if (subTrack?.url) {
-            const vttRes = await fetch(subTrack.url, { signal: AbortSignal.timeout(4000) });
-            if (vttRes.ok) {
-              const vttText = await vttRes.text();
-              const lines = vttText.split('\n');
-              const segments: Array<{ id: string; start: number; end: number; text: string }> = [];
-
-              for (let i = 0; i < lines.length; i++) {
-                if (lines[i].includes('-->')) {
-                  const match = lines[i].match(/(\d{2}:\d{2}:\d{2}[\.,]\d{3}|\d{2}:\d{2}[\.,]\d{3})\s*-->\s*(\d{2}:\d{2}:\d{2}[\.,]\d{3}|\d{2}:\d{2}[\.,]\d{3})/);
-                  if (match) {
-                    const parseSec = (t: string) => {
-                      const parts = t.replace(',', '.').split(':');
-                      if (parts.length === 3) return parseFloat(parts[0]) * 3600 + parseFloat(parts[1]) * 60 + parseFloat(parts[2]);
-                      return parseFloat(parts[0]) * 60 + parseFloat(parts[1]);
-                    };
-                    const start = parseSec(match[1]);
-                    const end = parseSec(match[2]);
-                    const text = (lines[i + 1] || '').replace(/<[^>]+>/g, '').trim();
-                    if (text && end > start) {
-                      segments.push({
-                        id: `seg-${segments.length + 1}`,
-                        start: Math.round(start * 100) / 100,
-                        end: Math.round(end * 100) / 100,
-                        text,
-                      });
-                    }
-                  }
-                }
-              }
-
-              if (segments.length > 0) {
-                return segments;
-              }
-            }
-          }
-        }
-      }
-    } catch {}
-  }
-
-  // 3. Fallback: Parse captionTracks in ytInitialPlayerResponse HTML
-  const targetWatchUrl = `https://www.youtube.com/watch?v=${cleanId}`;
-  for (const proxyFn of corsProxies) {
-    try {
-      const response = await fetch(proxyFn(targetWatchUrl), { signal: AbortSignal.timeout(5000) });
-      if (!response.ok) continue;
-      const htmlText = await response.text();
-
-      const match = htmlText.match(/"captionTracks":\s*(\[[^\]]+\])/);
-      if (!match || !match[1]) continue;
-
-      let tracks: any[] = [];
-      try { tracks = JSON.parse(match[1]); } catch { continue; }
-      if (!Array.isArray(tracks) || tracks.length === 0) continue;
-
-      const targetTrack = tracks.find(t => t.languageCode === 'en' || t.vssId?.includes('.en') || t.vssId?.includes('a.en')) || tracks[0];
-      if (!targetTrack?.baseUrl) continue;
-
-      const trackRes = await fetch(proxyFn(targetTrack.baseUrl + '&fmt=json3'), { signal: AbortSignal.timeout(5000) });
-      if (!trackRes.ok) continue;
-
-      const json3 = await trackRes.json();
-      if (json3 && Array.isArray(json3.events) && json3.events.length > 0) {
-        const segments: Array<{ id: string; start: number; end: number; text: string }> = [];
-
-        for (const ev of json3.events) {
-          if (!ev.segs || !Array.isArray(ev.segs)) continue;
-          const rawText = ev.segs.map((s: any) => s.utf8 || '').join('').trim();
-          const cleaned = rawText
-            .replace(/<[^>]+>/g, '')
-            .replace(/[♪♫#]/g, '')
-            .replace(/\[[^\]]*\]/g, '')
-            .replace(/\([^)]*\)/g, '')
-            .replace(/&amp;/g, '&')
-            .replace(/&lt;/g, '<')
-            .replace(/&gt;/g, '>')
-            .replace(/&quot;/g, '"')
-            .replace(/&#39;/g, "'")
-            .replace(/\s+/g, ' ')
-            .trim();
-
-          if (!cleaned || cleaned === '\n') continue;
-
-          const start = Math.round(((ev.tStartMs || 0) / 1000) * 100) / 100;
-          const duration = Math.round(((ev.dDurationMs || 2200) / 1000) * 100) / 100;
-          const end = Math.round((start + Math.max(0.8, duration)) * 100) / 100;
-
-          const prev = segments[segments.length - 1];
-          if (prev && prev.text.toLowerCase() === cleaned.toLowerCase()) {
-            prev.end = Math.max(prev.end, end);
-          } else if (prev && cleaned.startsWith(prev.text)) {
-            prev.text = cleaned;
-            prev.end = Math.max(prev.end, end);
-          } else {
-            segments.push({
-              id: `seg-${segments.length + 1}`,
-              start,
-              end,
-              text: cleaned,
-            });
-          }
-        }
-
-        if (segments.length > 0) {
-          return segments;
-        }
-      }
-    } catch {}
-  }
-
   return null;
 }
+
 let ytApiPromise: Promise<any> | null = null;
 
 export function loadYouTubeIFrameAPI(): Promise<any> {
