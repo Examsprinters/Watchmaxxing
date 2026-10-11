@@ -252,14 +252,22 @@ function parseSrtToCleanSegments(rawSrt: string) {
     const rawText = textLines.join(' ');
     const cleaned = rawText
       .replace(/<[^>]+>/g, '')
-      .replace(/[♪♫#]/g, '')
-      .replace(/\[[^\]]*\]/g, '')
-      .replace(/\([^)]*\)/g, '')
       .replace(/&amp;/g, '&')
       .replace(/&lt;/g, '<')
       .replace(/&gt;/g, '>')
       .replace(/&quot;/g, '"')
       .replace(/&#39;/g, "'")
+      .replace(/&#x27;/g, "'")
+      .replace(/&apos;/g, "'")
+      .replace(/&nbsp;/g, ' ')
+      .replace(/&#\d+;/g, '')
+      .replace(/&[a-z]+;/gi, '')
+      .replace(/\[[^\]]*\]/g, '')
+      .replace(/\([^)]*\)/g, '')
+      .replace(/\{[^}]*\}/g, '')
+      .replace(/[♪♫#*\\_]/g, '')
+      .replace(/^[\s\-–—>»]+/, '')
+      .replace(/[\[\](){}]/g, '')
       .replace(/\s+/g, ' ')
       .trim();
 
@@ -419,37 +427,43 @@ async function startServer() {
   // Helper to fetch existing YouTube captions via RapidAPI (nikzeferis)
   const fetchRapidCaptions = async (vId: string): Promise<any[] | null> => {
     if (!RAPID_KEY) return null;
-    try {
-      const CAPTIONS_HOST = 'youtube-captions-transcript-subtitles-video-combiner.p.rapidapi.com';
-      let res = await fetch(`https://${CAPTIONS_HOST}/download-srt/${vId}?lang=en`, {
-        headers: {
-          'x-rapidapi-key': RAPID_KEY,
-          'x-rapidapi-host': CAPTIONS_HOST,
-        },
-        signal: AbortSignal.timeout(6000),
-      });
+    const CAPTIONS_HOST = 'youtube-captions-transcript-subtitles-video-combiner.p.rapidapi.com';
 
-      if (!res.ok) {
-        res = await fetch(`https://${CAPTIONS_HOST}/download-srt/${vId}`, {
+    for (let attempt = 1; attempt <= 2; attempt++) {
+      try {
+        let res = await fetch(`https://${CAPTIONS_HOST}/download-srt/${vId}?lang=en`, {
           headers: {
             'x-rapidapi-key': RAPID_KEY,
             'x-rapidapi-host': CAPTIONS_HOST,
           },
           signal: AbortSignal.timeout(6000),
         });
-      }
 
-      if (res.ok) {
-        const srtText = await res.text();
-        if (srtText && srtText.includes('-->')) {
-          const segments = parseSrtToCleanSegments(srtText);
-          if (segments.length > 0) {
-            return segments;
+        if (!res.ok) {
+          res = await fetch(`https://${CAPTIONS_HOST}/download-srt/${vId}`, {
+            headers: {
+              'x-rapidapi-key': RAPID_KEY,
+              'x-rapidapi-host': CAPTIONS_HOST,
+            },
+            signal: AbortSignal.timeout(6000),
+          });
+        }
+
+        if (res.ok) {
+          const srtText = await res.text();
+          if (srtText && srtText.includes('-->')) {
+            const segments = parseSrtToCleanSegments(srtText);
+            if (segments.length > 0) {
+              return segments;
+            }
           }
         }
+      } catch (e: any) {
+        console.warn(`[RapidAPI Captions] Attempt ${attempt} warning:`, e?.message);
       }
-    } catch (e: any) {
-      console.warn('[RapidAPI Captions] Warning:', e?.message);
+      if (attempt < 2) {
+        await new Promise((r) => setTimeout(r, 600));
+      }
     }
     return null;
   };

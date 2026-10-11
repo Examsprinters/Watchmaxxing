@@ -255,20 +255,43 @@ export const AddYouTubeModal: React.FC<AddYouTubeModalProps> = ({
     try {
       if (isCancelledRef.current) return;
 
-      const dgRes = await fetch(`/api/deepgram/transcribe`, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-        },
-        body: JSON.stringify({ videoId, url }),
-      });
+      let dgRes: Response | null = null;
+      let lastErr: any = null;
+
+      // Automatic double-check / retry (up to 2 attempts) so user never faces transient 10s/network glitches
+      for (let attempt = 1; attempt <= 2; attempt++) {
+        try {
+          if (attempt > 1) {
+            setStatusMessage('Повторная автоматическая проверка субтитров...');
+            await new Promise((r) => setTimeout(r, 1000));
+          }
+          if (isCancelledRef.current) return;
+
+          const res = await fetch(`/api/deepgram/transcribe`, {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+            },
+            body: JSON.stringify({ videoId, url }),
+          });
+
+          if (res.ok) {
+            dgRes = res;
+            break;
+          } else {
+            let errJson: any = null;
+            try { errJson = await res.json(); } catch {}
+            lastErr = new Error(errJson?.error || `Сервер распознавания вернул ошибку (${res.status})`);
+          }
+        } catch (fetchErr: any) {
+          lastErr = fetchErr;
+        }
+      }
 
       if (smoothProgressTimerRef.current) clearInterval(smoothProgressTimerRef.current);
 
-      if (!dgRes.ok) {
-        let errJson: any = null;
-        try { errJson = await dgRes.json(); } catch {}
-        throw new Error(errJson?.error || `Сервер распознавания вернул ошибку (${dgRes.status})`);
+      if (!dgRes || !dgRes.ok) {
+        throw lastErr || new Error('Ошибка связи с сервером распознавания.');
       }
 
       const dgData = await dgRes.json();
