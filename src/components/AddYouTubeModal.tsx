@@ -241,9 +241,9 @@ export const AddYouTubeModal: React.FC<AddYouTubeModalProps> = ({
 
     setError(null);
     setIsProcessing(true);
-    setProcessStage('downloading_audio');
-    setProgressPercent(15);
-    setStatusMessage('Загрузка аудиозаписи...');
+    setProcessStage('processing');
+    setProgressPercent(20);
+    setStatusMessage('Проверка субтитров YouTube...');
     setLiveSegments([]);
     isCancelledRef.current = false;
 
@@ -254,11 +254,6 @@ export const AddYouTubeModal: React.FC<AddYouTubeModalProps> = ({
 
     try {
       if (isCancelledRef.current) return;
-
-      // Fast server-side speech recognition via Deepgram Nova-3
-      setProcessStage('processing');
-      setProgressPercent(40);
-      setStatusMessage('Распознавание речи через Deepgram AI...');
 
       const dgRes = await fetch(`/api/deepgram/transcribe`, {
         method: 'POST',
@@ -285,7 +280,8 @@ export const AddYouTubeModal: React.FC<AddYouTubeModalProps> = ({
 
       setProcessStage('done');
       setProgressPercent(100);
-      setStatusMessage(`Готово! Распознано ${dgData.segments.length} предложений. Открываем плеер...`);
+      const isCaptions = dgData.source === 'rapidapi-captions';
+      setStatusMessage(isCaptions ? `Готово! Субтитры загружены (${dgData.segments.length} предложений).` : `Готово! Распознано ${dgData.segments.length} предложений через Deepgram.`);
 
       setTimeout(() => {
         onOpenYouTube({

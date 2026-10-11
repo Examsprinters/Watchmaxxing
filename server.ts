@@ -6,7 +6,6 @@ import { Readable } from 'stream';
 import path from 'path';
 import fs from 'fs';
 import os from 'os';
-import { YoutubeTranscript } from 'youtube-transcript';
 
 dotenv.config();
 
@@ -210,6 +209,91 @@ function formatDeepgramToSegments(data: any): DeepgramSegmentData[] {
   });
 }
 
+function parseSrtToCleanSegments(rawSrt: string) {
+  const blocks = rawSrt.trim().replace(/\r\n/g, '\n').replace(/\r/g, '\n').split(/\n\n+/);
+  const segments: Array<{
+    id: string;
+    index: number;
+    start: number;
+    end: number;
+    startTime: number;
+    endTime: number;
+    text: string;
+    cleanText: string;
+    words: string[];
+  }> = [];
+
+  const timeRegex = /(?:(\d+):)?(\d{2}):(\d{2})[.,](\d{3})\s*-->\s*(?:(\d+):)?(\d{2}):(\d{2})[.,](\d{3})/;
+
+  function toSec(h?: string, m?: string, s?: string, ms?: string) {
+    return (parseInt(h || '0', 10) * 3600) + (parseInt(m || '0', 10) * 60) + parseInt(s || '0', 10) + (parseInt(ms || '0', 10) / 1000);
+  }
+
+  for (const block of blocks) {
+    const lines = block.split('\n').map(l => l.trim()).filter(Boolean);
+    if (lines.length < 2) continue;
+
+    let timeLineIdx = -1;
+    for (let i = 0; i < lines.length; i++) {
+      if (timeRegex.test(lines[i])) {
+        timeLineIdx = i;
+        break;
+      }
+    }
+    if (timeLineIdx === -1) continue;
+
+    const match = lines[timeLineIdx].match(timeRegex);
+    if (!match) continue;
+
+    const start = toSec(match[1], match[2], match[3], match[4]);
+    const end = toSec(match[5], match[6], match[7], match[8]);
+    const textLines = lines.slice(timeLineIdx + 1);
+
+    const rawText = textLines.join(' ');
+    const cleaned = rawText
+      .replace(/<[^>]+>/g, '')
+      .replace(/[♪♫#]/g, '')
+      .replace(/\[[^\]]*\]/g, '')
+      .replace(/\([^)]*\)/g, '')
+      .replace(/&amp;/g, '&')
+      .replace(/&lt;/g, '<')
+      .replace(/&gt;/g, '>')
+      .replace(/&quot;/g, '"')
+      .replace(/&#39;/g, "'")
+      .replace(/\s+/g, ' ')
+      .trim();
+
+    if (cleaned.length > 0 && end > start) {
+      const prev = segments[segments.length - 1];
+      const roundedEnd = Math.round(end * 100) / 100;
+      if (prev && prev.text.toLowerCase() === cleaned.toLowerCase()) {
+        prev.end = Math.max(prev.end, roundedEnd);
+        prev.endTime = Math.max(prev.endTime, roundedEnd);
+      } else if (prev && cleaned.startsWith(prev.text)) {
+        prev.text = cleaned;
+        prev.cleanText = cleaned.replace(/[^\w\s']/gi, '').toLowerCase();
+        prev.words = cleaned.split(/\s+/).filter(Boolean);
+        prev.end = Math.max(prev.end, roundedEnd);
+        prev.endTime = Math.max(prev.endTime, roundedEnd);
+      } else {
+        segments.push({
+          id: `seg-${segments.length + 1}`,
+          index: segments.length,
+          start: Math.round(start * 100) / 100,
+          end: roundedEnd,
+          startTime: Math.round(start * 100) / 100,
+          endTime: roundedEnd,
+          text: cleaned,
+          cleanText: cleaned.replace(/[^\w\s']/gi, '').toLowerCase(),
+          words: cleaned.split(/\s+/).filter(Boolean),
+        });
+      }
+    }
+  }
+
+  return segments;
+}
+
 async function startServer() {
   const app = express();
   const PORT = 3000;
@@ -332,56 +416,50 @@ async function startServer() {
     } catch {}
   };
 
-  // Helper to fetch audio buffer via RapidAPI with smart multi-provider fallback
-  // Provider 1 (Primary): nikzeferis (YouTube MP3 Audio Video Downloader)
-  // Provider 2 (Fallback): youtube-mp36 (Fast direct MP3 from 123tokyo CDN)
+  // Helper to fetch existing YouTube captions via RapidAPI (nikzeferis)
+  const fetchRapidCaptions = async (vId: string): Promise<any[] | null> => {
+    if (!RAPID_KEY) return null;
+    try {
+      const CAPTIONS_HOST = 'youtube-captions-transcript-subtitles-video-combiner.p.rapidapi.com';
+      let res = await fetch(`https://${CAPTIONS_HOST}/download-srt/${vId}?lang=en`, {
+        headers: {
+          'x-rapidapi-key': RAPID_KEY,
+          'x-rapidapi-host': CAPTIONS_HOST,
+        },
+        signal: AbortSignal.timeout(6000),
+      });
+
+      if (!res.ok) {
+        res = await fetch(`https://${CAPTIONS_HOST}/download-srt/${vId}`, {
+          headers: {
+            'x-rapidapi-key': RAPID_KEY,
+            'x-rapidapi-host': CAPTIONS_HOST,
+          },
+          signal: AbortSignal.timeout(6000),
+        });
+      }
+
+      if (res.ok) {
+        const srtText = await res.text();
+        if (srtText && srtText.includes('-->')) {
+          const segments = parseSrtToCleanSegments(srtText);
+          if (segments.length > 0) {
+            return segments;
+          }
+        }
+      }
+    } catch (e: any) {
+      console.warn('[RapidAPI Captions] Warning:', e?.message);
+    }
+    return null;
+  };
+
+  // Helper to fetch audio buffer via RapidAPI (youtube-mp36 rock-solid fast direct MP3)
   const fetchRapidAudioBuffer = async (vId: string): Promise<{ buffer: Buffer; mimeType: string } | null> => {
     if (!RAPID_KEY || !canUseRapidApi()) return null;
 
-    // Provider 1 (Primary): nikzeferis (youtube-mp3-audio-video-downloader)
-    try {
-      const NIK_HOST = 'youtube-mp3-audio-video-downloader.p.rapidapi.com';
-      recordRapidApiCall();
-      const rapidRes = await fetch(`https://${NIK_HOST}/get_mp3_download_link/${vId}`, {
-        headers: {
-          'x-rapidapi-host': NIK_HOST,
-          'x-rapidapi-key': RAPID_KEY,
-        },
-        signal: AbortSignal.timeout(12000),
-      });
-
-      if (rapidRes.ok) {
-        const rapidData = (await rapidRes.json().catch(() => null)) as any;
-        const candidateUrls = [rapidData?.file, rapidData?.reserved_file].filter(
-          (u): u is string => typeof u === 'string' && u.startsWith('http')
-        );
-
-        for (const candidateUrl of candidateUrls) {
-          try {
-            const audioFetch = await fetch(candidateUrl, {
-              headers: {
-                'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36',
-                'Accept': '*/*',
-              },
-              signal: AbortSignal.timeout(25000),
-            });
-            if (audioFetch.ok) {
-              const buf = Buffer.from(await audioFetch.arrayBuffer());
-              if (buf.length > 1000) {
-                return { buffer: buf, mimeType: 'audio/mpeg' };
-              }
-            }
-          } catch {}
-        }
-      }
-    } catch (nikErr: any) {
-      console.warn('[RapidAPI nikzeferis] Primary error, proceeding to fallback:', nikErr?.message);
-    }
-
-    // Provider 2 (Fallback): youtube-mp36 (Fast direct MP3 from 123tokyo CDN)
     try {
       const RAPID_HOST = 'youtube-mp36.p.rapidapi.com';
-      console.info(`[RapidAPI] Trying fallback provider: ${RAPID_HOST} for ${vId}...`);
       for (let attempt = 1; attempt <= 5; attempt++) {
         recordRapidApiCall();
         const rapidRes = await fetch(`https://${RAPID_HOST}/dl?id=${vId}`, {
@@ -424,7 +502,7 @@ async function startServer() {
         }
       }
     } catch (mp36Err: any) {
-      console.warn('[RapidAPI youtube-mp36] Fallback warning:', mp36Err?.message);
+      console.warn('[RapidAPI youtube-mp36] Warning:', mp36Err?.message);
     }
 
     return null;
@@ -484,7 +562,7 @@ async function startServer() {
 
     const url = `https://www.youtube.com/watch?v=${videoId}`;
 
-    // Attempt RapidAPI audio extraction
+    // Attempt RapidAPI audio extraction (youtube-mp36)
     const rapidResult = await fetchRapidAudioBuffer(videoId);
     if (rapidResult && rapidResult.buffer.length > 1000) {
       try {
@@ -498,121 +576,9 @@ async function startServer() {
       return res.send(rapidResult.buffer);
     }
 
-    // Pipeline 2: Cobalt public API fallback
-    try {
-      const cobaltInstances = [
-        'https://cobalt-api.kwi.li',
-        'https://api.cobalt.tools',
-        'https://co.wuk.sh',
-      ];
-
-      for (const instance of cobaltInstances) {
-        try {
-          const cobRes = await fetch(`${instance}/`, {
-            method: 'POST',
-            headers: {
-              'Accept': 'application/json',
-              'Content-Type': 'application/json',
-            },
-            body: JSON.stringify({
-              url: `https://www.youtube.com/watch?v=${videoId}`,
-              downloadMode: 'audio',
-              audioFormat: 'mp3',
-            }),
-            signal: AbortSignal.timeout(6000),
-          });
-
-          if (cobRes.ok) {
-            const cobData = (await cobRes.json()) as any;
-            const link = cobData.url || cobData.link;
-            if (link) {
-              const audioFetch = await fetch(link);
-              if (audioFetch.ok) {
-                const mp3Buffer = Buffer.from(await audioFetch.arrayBuffer());
-                await new Promise<void>((resolve, reject) => {
-                  const ffmpeg = spawn('ffmpeg', [
-                    '-y',
-                    '-i', 'pipe:0',
-                    '-vn',
-                    '-ac', '1',
-                    '-ar', '16000',
-                    '-f', 'wav',
-                    wavPath,
-                  ]);
-                  ffmpeg.stdin.end(mp3Buffer);
-                  ffmpeg.on('close', (code) => {
-                    if (code === 0 && fs.existsSync(wavPath) && fs.statSync(wavPath).size > 1000) {
-                      resolve();
-                    } else {
-                      reject(new Error(`ffmpeg exit code ${code}`));
-                    }
-                  });
-                  ffmpeg.on('error', reject);
-                });
-
-                if (fs.existsSync(wavPath) && fs.statSync(wavPath).size > 1000) {
-                  res.setHeader('Content-Type', 'audio/wav');
-                  return res.sendFile(wavPath);
-                }
-              }
-            }
-          }
-        } catch {}
-      }
-    } catch (cobErr: any) {
-      console.warn('Cobalt API pipeline warning:', cobErr?.message);
-    }
-
-    // Pipeline 2: yt-dlp local fallback
-    try {
-      const runDownload = (extraArgs: string[] = []) => {
-        return new Promise<void>((resolve, reject) => {
-          const args = [
-            '--no-warnings',
-            '--no-playlist',
-            ...extraArgs,
-            '-x',
-            '--audio-format', 'wav',
-            '--postprocessor-args', 'ffmpeg:-ac 1 -ar 16000',
-            '--max-filesize', '50M',
-            '-o', path.join(cacheDir, `${videoId}.%(ext)s`),
-            url
-          ];
-
-          const ytdlp = spawn('yt-dlp', args);
-
-          ytdlp.on('close', (code) => {
-            if (code === 0 && fs.existsSync(wavPath) && fs.statSync(wavPath).size > 1000) {
-              resolve();
-            } else {
-              reject(new Error(`yt-dlp exited with code ${code}`));
-            }
-          });
-
-          ytdlp.on('error', reject);
-        });
-      };
-
-      try {
-        await runDownload();
-      } catch {
-        await runDownload(['--extractor-args', 'youtube:player_client=android,mweb,web']);
-      }
-
-      if (fs.existsSync(wavPath) && fs.statSync(wavPath).size > 1000) {
-        res.setHeader('Content-Type', 'audio/wav');
-        return res.sendFile(wavPath);
-      } else {
-        throw new Error('Файл аудио не был сформирован');
-      }
-    } catch (err: any) {
-      console.warn('YouTube audio download status:', err?.message || 'Download unavailable');
-      if (!res.headersSent) {
-        res.status(400).json({ 
-          error: 'Не удалось извлечь аудиодорожку с YouTube для этого видео. Попробуйте другое видео или вставьте .srt файл.' 
-        });
-      }
-    }
+    return res.status(400).json({ 
+      error: 'Не удалось извлечь аудиодорожку с YouTube через RapidAPI (youtube-mp36).' 
+    });
   });
 
   // 1.5. YouTube Video Metadata Endpoint
@@ -672,71 +638,6 @@ async function startServer() {
   });
 
   // 2. YouTube Official Subtitles / Timed Transcript Endpoint
-  function parseSrtToCleanSegments(rawSrt: string) {
-    const blocks = rawSrt.trim().replace(/\r\n/g, '\n').replace(/\r/g, '\n').split(/\n\n+/);
-    const segments: Array<{ id: string; start: number; end: number; text: string }> = [];
-
-    const timeRegex = /(?:(\d+):)?(\d{2}):(\d{2})[.,](\d{3})\s*-->\s*(?:(\d+):)?(\d{2}):(\d{2})[.,](\d{3})/;
-
-    function toSec(h?: string, m?: string, s?: string, ms?: string) {
-      return (parseInt(h || '0', 10) * 3600) + (parseInt(m || '0', 10) * 60) + parseInt(s || '0', 10) + (parseInt(ms || '0', 10) / 1000);
-    }
-
-    for (const block of blocks) {
-      const lines = block.split('\n').map(l => l.trim()).filter(Boolean);
-      if (lines.length < 2) continue;
-
-      let timeLineIdx = -1;
-      for (let i = 0; i < lines.length; i++) {
-        if (timeRegex.test(lines[i])) {
-          timeLineIdx = i;
-          break;
-        }
-      }
-      if (timeLineIdx === -1) continue;
-
-      const match = lines[timeLineIdx].match(timeRegex);
-      if (!match) continue;
-
-      const start = toSec(match[1], match[2], match[3], match[4]);
-      const end = toSec(match[5], match[6], match[7], match[8]);
-      const textLines = lines.slice(timeLineIdx + 1);
-
-      const rawText = textLines.join(' ');
-      const cleaned = rawText
-        .replace(/<[^>]+>/g, '')
-        .replace(/[♪♫#]/g, '')
-        .replace(/\[[^\]]*\]/g, '')
-        .replace(/\([^)]*\)/g, '')
-        .replace(/&amp;/g, '&')
-        .replace(/&lt;/g, '<')
-        .replace(/&gt;/g, '>')
-        .replace(/&quot;/g, '"')
-        .replace(/&#39;/g, "'")
-        .replace(/\s+/g, ' ')
-        .trim();
-
-      if (cleaned.length > 0 && end > start) {
-        const prev = segments[segments.length - 1];
-        if (prev && prev.text.toLowerCase() === cleaned.toLowerCase()) {
-          prev.end = Math.max(prev.end, end);
-        } else if (prev && cleaned.startsWith(prev.text)) {
-          prev.text = cleaned;
-          prev.end = Math.max(prev.end, end);
-        } else {
-          segments.push({
-            id: `seg-${segments.length + 1}`,
-            start: Math.round(start * 100) / 100,
-            end: Math.round(end * 100) / 100,
-            text: cleaned
-          });
-        }
-      }
-    }
-
-    return segments;
-  }
-
   app.all(['/api/youtube/transcribe', '/api/youtube/transcript'], async (req, res) => {
     const rawUrl = (req.body?.url || req.query?.url || '') as string;
     const rawId = (req.body?.videoId || req.query?.id || req.query?.videoId || '') as string;
@@ -748,135 +649,26 @@ async function startServer() {
       return res.status(400).json({ error: 'Неверная ссылка на YouTube видео' });
     }
 
-    // Method 1: Ultra-fast direct YoutubeTranscript fetcher
+    // RapidAPI YouTube Captions & Subtitles (nikzeferis)
     try {
-      const items = await YoutubeTranscript.fetchTranscript(videoId);
-      if (Array.isArray(items) && items.length > 0) {
-        const segments: Array<{ id: string; start: number; end: number; text: string }> = [];
-        
-        for (let i = 0; i < items.length; i++) {
-          const item = items[i];
-          const rawText = item.text || '';
-          const cleaned = rawText
-            .replace(/<[^>]+>/g, '')
-            .replace(/[♪♫#]/g, '')
-            .replace(/\[[^\]]*\]/g, '')
-            .replace(/\([^)]*\)/g, '')
-            .replace(/&amp;/g, '&')
-            .replace(/&lt;/g, '<')
-            .replace(/&gt;/g, '>')
-            .replace(/&quot;/g, '"')
-            .replace(/&#39;/g, "'")
-            .replace(/\s+/g, ' ')
-            .trim();
-
-          if (!cleaned) continue;
-
-          // YoutubeTranscript returns offset and duration either in milliseconds (srv3 format: > 1000) or in seconds (classic XML format)
-          const isMs = item.offset > 500 || item.duration > 100;
-          const rawStart = isMs ? item.offset / 1000 : item.offset;
-          const rawDur = isMs ? item.duration / 1000 : item.duration;
-
-          const start = Math.round(rawStart * 100) / 100;
-          const end = Math.round((rawStart + Math.max(0.6, rawDur)) * 100) / 100;
-
-          const prev = segments[segments.length - 1];
-          if (prev && prev.text.toLowerCase() === cleaned.toLowerCase()) {
-            prev.end = Math.max(prev.end, end);
-          } else if (prev && cleaned.startsWith(prev.text)) {
-            prev.text = cleaned;
-            prev.end = Math.max(prev.end, end);
-          } else {
-            segments.push({
-              id: `seg-${segments.length + 1}`,
-              start,
-              end: Math.max(end, start + 0.8),
-              text: cleaned
-            });
-          }
-        }
-
-        if (segments.length > 0) {
-          return res.json({
-            success: true,
-            videoId,
-            source: 'youtube-transcript',
-            count: segments.length,
-            segments
-          });
-        }
-      }
-    } catch (ytErr) {
-      // Fall through to Method 2 (yt-dlp subtitles extractor)
-    }
-
-    // Method 2: yt-dlp subtitles extractor
-    const tempFileBase = path.join(os.tmpdir(), `yt_subs_${videoId}_${Date.now()}`);
-    const targetUrl = `https://www.youtube.com/watch?v=${videoId}`;
-
-    try {
-      await new Promise<void>((resolve) => {
-        const subProcess = spawn('yt-dlp', [
-          '--no-warnings',
-          '--no-playlist',
-          '--skip-download',
-          '--write-subs',
-          '--write-auto-subs',
-          '--sub-lang', 'en,en-US,en-orig,ru',
-          '--convert-subs', 'srt',
-          '-o', tempFileBase,
-          targetUrl
-        ]);
-        subProcess.on('close', () => resolve());
-        subProcess.on('error', () => resolve());
-      });
-
-      const files = fs.readdirSync(os.tmpdir()).filter(f => f.startsWith(path.basename(tempFileBase)));
-      
-      // Prioritize manual English captions over auto-generated
-      files.sort((a, b) => {
-        if (a.includes('.en.srt') && !a.includes('-orig')) return -1;
-        if (b.includes('.en.srt') && !b.includes('-orig')) return 1;
-        return 0;
-      });
-
-      let segments: Array<{ id: string; start: number; end: number; text: string }> = [];
-      let srtContent = '';
-
-      for (const f of files) {
-        const fullPath = path.join(os.tmpdir(), f);
-        try {
-          const content = fs.readFileSync(fullPath, 'utf-8');
-          fs.unlinkSync(fullPath);
-          if (!srtContent && content.trim().length > 0) {
-            srtContent = content;
-            segments = parseSrtToCleanSegments(content);
-            if (segments.length > 0) break;
-          }
-        } catch {}
-      }
-
-      if (segments.length > 0) {
+      const rapidCaptions = await fetchRapidCaptions(videoId);
+      if (rapidCaptions && rapidCaptions.length > 0) {
         return res.json({
           success: true,
           videoId,
-          source: 'yt-dlp',
-          count: segments.length,
-          segments
+          source: 'rapidapi-captions',
+          count: rapidCaptions.length,
+          segments: rapidCaptions,
         });
       }
-
-      return res.status(404).json({
-        success: false,
-        error: 'У этого YouTube видео не найдены субтитры/таймкоды для тренировки.'
-      });
     } catch (err: any) {
       console.warn('YouTube transcript extraction warning:', err?.message);
-      return res.status(500).json({
-        success: false,
-        error: 'Не удалось получить таймкод-субтитры с YouTube для этого видео.'
-      });
     }
+
+    return res.status(404).json({
+      success: false,
+      error: 'Субтитры для этого видео не найдены. Будет выполнено аудио-распознавание через mp36 + Deepgram.'
+    });
   });
 
   // 4. Deepgram AI Speech-to-Text Endpoint (Nova-3 model, ultra-fast transcription for YouTube)
@@ -915,27 +707,24 @@ async function startServer() {
 
       // Check YouTube audio cache or download on-the-fly
       if (!audioBuffer && videoId) {
+        // Step 1: Check existing YouTube captions first (super-fast ~300ms)
+        try {
+          const rapidCaptions = await fetchRapidCaptions(videoId);
+          if (rapidCaptions && rapidCaptions.length > 0) {
+            return res.json({
+              success: true,
+              source: 'rapidapi-captions',
+              count: rapidCaptions.length,
+              segments: rapidCaptions,
+            });
+          }
+        } catch {}
+
+        // Step 2: If no captions, extract audio via youtube-mp36 for Deepgram AI transcription
         const audioResult = await getYouTubeAudioBuffer(videoId);
         if (audioResult && audioResult.buffer.length > 1000) {
           audioBuffer = audioResult.buffer;
           contentType = audioResult.mimeType;
-        } else {
-          // Trigger audio extraction for YouTube with 90s timeout for longer videos (fallback)
-          try {
-            const ytAudioRes = await fetch(`http://localhost:${PORT}/api/youtube/audio?id=${videoId}`, {
-              signal: AbortSignal.timeout(90000),
-            });
-            if (ytAudioRes.ok) {
-              const arrayBuf = await ytAudioRes.arrayBuffer();
-              if (arrayBuf.byteLength > 1000) {
-                audioBuffer = Buffer.from(arrayBuf);
-                const respType = ytAudioRes.headers.get('content-type');
-                contentType = respType && respType.startsWith('audio/') ? respType : 'audio/mpeg';
-              }
-            }
-          } catch (fetchErr: any) {
-            console.warn('Deepgram YouTube extraction warning:', fetchErr?.message);
-          }
         }
       }
 
