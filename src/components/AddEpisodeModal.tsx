@@ -102,7 +102,7 @@ export const AddEpisodeModal: React.FC<AddEpisodeModalProps> = ({
       try {
         const text = event.target?.result as string;
         const cues = fileName.endsWith('.vtt') ? parseVTT(text) : parseSRT(text);
-        const segments = processCuesIntoDictationSegments(cues, { mergeShortSentences: true });
+        const segments = processCuesIntoDictationSegments(cues, { mergeShortSentences: false });
         if (isRu) {
           setRuSubtitleCuesCount(segments.length);
         } else {
@@ -124,7 +124,7 @@ export const AddEpisodeModal: React.FC<AddEpisodeModalProps> = ({
       const text = await resp.text();
       const isVtt = trimmed.toLowerCase().includes('.vtt') || text.trim().startsWith('WEBVTT');
       const cues = isVtt ? parseVTT(text) : parseSRT(text);
-      const segments = processCuesIntoDictationSegments(cues, { mergeShortSentences: true });
+      const segments = processCuesIntoDictationSegments(cues, { mergeShortSentences: false });
       if (isRu) {
         setRuSubtitleCuesCount(segments.length);
       } else {
@@ -167,7 +167,7 @@ export const AddEpisodeModal: React.FC<AddEpisodeModalProps> = ({
         const text = await subtitleFile.text();
         const isVtt = subtitleFile.name.toLowerCase().endsWith('.vtt');
         const cues = isVtt ? parseVTT(text) : parseSRT(text);
-        segments = processCuesIntoDictationSegments(cues, { mergeShortSentences: true });
+        segments = processCuesIntoDictationSegments(cues, { mergeShortSentences: false });
       } else if (subSourceType === 'url' && subtitleUrl.trim()) {
         const parsed = await fetchSubtitleFromUrl(subtitleUrl.trim(), false);
         if (parsed && parsed.length > 0) {
@@ -180,7 +180,7 @@ export const AddEpisodeModal: React.FC<AddEpisodeModalProps> = ({
         const textRu = await ruSubtitleFile.text();
         const isVttRu = ruSubtitleFile.name.toLowerCase().endsWith('.vtt');
         const cuesRu = isVttRu ? parseVTT(textRu) : parseSRT(textRu);
-        russianSegments = processCuesIntoDictationSegments(cuesRu, { mergeShortSentences: true });
+        russianSegments = processCuesIntoDictationSegments(cuesRu, { mergeShortSentences: false });
       } else if (ruSubSourceType === 'url' && ruSubtitleUrl.trim()) {
         const parsedRu = await fetchSubtitleFromUrl(ruSubtitleUrl.trim(), true);
         if (parsedRu && parsedRu.length > 0) {

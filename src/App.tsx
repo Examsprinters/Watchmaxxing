@@ -428,7 +428,7 @@ export default function App() {
       try {
         const text = await subtitleFile.text();
         const cues = (subtitleFile.name.toLowerCase().endsWith('.vtt')) ? parseVTT(text) : parseSRT(text);
-        segments = processCuesIntoDictationSegments(cues, { mergeShortSentences: true });
+        segments = processCuesIntoDictationSegments(cues, { mergeShortSentences: false });
       } catch (err) {
         console.warn('Could not parse subtitles:', err);
       }
@@ -438,7 +438,7 @@ export default function App() {
       try {
         const textRu = await ruSubtitleFile.text();
         const cuesRu = (ruSubtitleFile.name.toLowerCase().endsWith('.vtt')) ? parseVTT(textRu) : parseSRT(textRu);
-        russianSegments = processCuesIntoDictationSegments(cuesRu, { mergeShortSentences: true });
+        russianSegments = processCuesIntoDictationSegments(cuesRu, { mergeShortSentences: false });
       } catch (err) {
         console.warn('Could not parse RU subtitles:', err);
       }
@@ -546,7 +546,7 @@ export default function App() {
           text: s.text || '',
         };
       });
-      segments = processCuesIntoDictationSegments(cues, { mergeShortSentences: true });
+      segments = processCuesIntoDictationSegments(cues, { mergeShortSentences: false });
     }
 
     if (params.subtitleFile) {
@@ -554,7 +554,7 @@ export default function App() {
         const text = await params.subtitleFile.text();
         const isVtt = params.subtitleFile.name.toLowerCase().endsWith('.vtt');
         const cues = isVtt ? parseVTT(text) : parseSRT(text);
-        segments = processCuesIntoDictationSegments(cues, { mergeShortSentences: true });
+        segments = processCuesIntoDictationSegments(cues, { mergeShortSentences: false });
       } catch (err) {
         console.warn('Could not parse subtitles:', err);
       }
@@ -688,7 +688,7 @@ export default function App() {
       reader.onload = (e) => {
         const text = e.target?.result as string;
         const cues = (subFile!.name.toLowerCase().endsWith('.vtt')) ? parseVTT(text) : parseSRT(text);
-        const segments = processCuesIntoDictationSegments(cues, { mergeShortSentences: true });
+        const segments = processCuesIntoDictationSegments(cues, { mergeShortSentences: false });
 
         if (segments.length > 0) {
           if (currentLesson) {

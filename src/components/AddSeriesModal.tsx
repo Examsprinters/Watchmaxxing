@@ -176,14 +176,14 @@ export const AddSeriesModal: React.FC<AddSeriesModalProps> = ({
       if (subSourceType === 'file' && subtitleFile) {
         const text = await subtitleFile.text();
         const cues = (subtitleFile.name.toLowerCase().endsWith('.vtt')) ? parseVTT(text) : parseSRT(text);
-        segments = processCuesIntoDictationSegments(cues, { mergeShortSentences: true });
+        segments = processCuesIntoDictationSegments(cues, { mergeShortSentences: false });
       } else if (subSourceType === 'url' && subtitleUrl.trim()) {
         try {
           const res = await fetch(subtitleUrl.trim());
           if (res.ok) {
             const text = await res.text();
             const cues = subtitleUrl.includes('.vtt') ? parseVTT(text) : parseSRT(text);
-            segments = processCuesIntoDictationSegments(cues, { mergeShortSentences: true });
+            segments = processCuesIntoDictationSegments(cues, { mergeShortSentences: false });
           }
         } catch {}
       }
@@ -192,14 +192,14 @@ export const AddSeriesModal: React.FC<AddSeriesModalProps> = ({
       if (ruSubSourceType === 'file' && ruSubtitleFile) {
         const textRu = await ruSubtitleFile.text();
         const cuesRu = (ruSubtitleFile.name.toLowerCase().endsWith('.vtt')) ? parseVTT(textRu) : parseSRT(textRu);
-        russianSegments = processCuesIntoDictationSegments(cuesRu, { mergeShortSentences: true });
+        russianSegments = processCuesIntoDictationSegments(cuesRu, { mergeShortSentences: false });
       } else if (ruSubSourceType === 'url' && ruSubtitleUrl.trim()) {
         try {
           const res = await fetch(ruSubtitleUrl.trim());
           if (res.ok) {
             const textRu = await res.text();
             const cuesRu = ruSubtitleUrl.includes('.vtt') ? parseVTT(textRu) : parseSRT(textRu);
-            russianSegments = processCuesIntoDictationSegments(cuesRu, { mergeShortSentences: true });
+            russianSegments = processCuesIntoDictationSegments(cuesRu, { mergeShortSentences: false });
           }
         } catch {}
       }

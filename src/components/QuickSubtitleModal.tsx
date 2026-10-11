@@ -142,7 +142,7 @@ export const QuickSubtitleModal: React.FC<QuickSubtitleModalProps> = ({
         return;
       }
 
-      const enSegments = processCuesIntoDictationSegments(cues, { mergeShortSentences: true });
+      const enSegments = processCuesIntoDictationSegments(cues, { mergeShortSentences: false });
 
       let ruSegments: DictationSegment[] | undefined;
       if (pastedRuText.trim()) {
@@ -178,7 +178,7 @@ export const QuickSubtitleModal: React.FC<QuickSubtitleModalProps> = ({
           return;
         }
 
-        const segments = processCuesIntoDictationSegments(cues, { mergeShortSentences: !isRu });
+        const segments = processCuesIntoDictationSegments(cues, { mergeShortSentences: false });
         if (isRu) {
           setRuFileName(file.name);
           setParsedRuSegments(segments);
