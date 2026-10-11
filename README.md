@@ -25,7 +25,7 @@
 | Переменная | Обязательно | Описание |
 | :--- | :---: | :--- |
 | `DEEPGRAM_API_KEY` | **Да** | Ключ Deepgram для мгновенной расшифровки аудио (модель Nova-3). |
-| `RAPIDAPI_KEY` | **Да** | Ключ RapidAPI для извлечения аудиодорожек YouTube (сервис youtube-mp36 / youtube-mp310). |
+| `RAPIDAPI_KEY` | **Да** | Ключ RapidAPI для извлечения аудиодорожек YouTube (сервис nikzeferis / youtube-mp36). |
 | `GEMINI_API_KEY` | Нет | Ключ Google Gemini для генерации пояснений и упражнений к фразам. |
 | `YOUTUBE_API_KEY` | Нет | Официальный ключ YouTube Data API v3 для получения метаданных (название, автор, обложка). |
 

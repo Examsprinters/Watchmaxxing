@@ -298,7 +298,7 @@ async function startServer() {
     }
   });
 
-  // Unified RapidAPI audio extractor (Primary: youtube-mp310; Fallback: youtube-mp36)
+  // Unified RapidAPI audio extractor (Primary: nikzeferis; Fallback: youtube-mp36)
   const RAPID_KEY = (process.env.RAPIDAPI_KEY || process.env.VITE_RAPIDAPI_KEY || '').trim().replace(/^["']|["']$/g, '');
   const RAPIDAPI_MONTHLY_LIMIT = 290000;
   const quotaFile = path.join(os.tmpdir(), 'rapidapi_quota.json');
@@ -333,61 +333,49 @@ async function startServer() {
   };
 
   // Helper to fetch audio buffer via RapidAPI with smart multi-provider fallback
-  // Starts with Provider 1: youtube-mp310, and falls back to Provider 2: youtube-mp36
+  // Provider 1 (Primary): nikzeferis (YouTube MP3 Audio Video Downloader)
+  // Provider 2 (Fallback): youtube-mp36 (Fast direct MP3 from 123tokyo CDN)
   const fetchRapidAudioBuffer = async (vId: string): Promise<{ buffer: Buffer; mimeType: string } | null> => {
     if (!RAPID_KEY || !canUseRapidApi()) return null;
 
-    // Provider 1 (Primary): youtube-mp310 (YouTube MP3 Downloader API)
+    // Provider 1 (Primary): nikzeferis (youtube-mp3-audio-video-downloader)
     try {
-      const targetUrl = `https://www.youtube.com/watch?v=${vId}`;
-      for (let attempt = 1; attempt <= 2; attempt++) {
-        recordRapidApiCall();
-        const rapidRes = await fetch(`https://youtube-mp310.p.rapidapi.com/download/mp3?url=${encodeURIComponent(targetUrl)}`, {
-          headers: {
-            'x-rapidapi-host': 'youtube-mp310.p.rapidapi.com',
-            'x-rapidapi-key': RAPID_KEY,
-          },
-          signal: AbortSignal.timeout(10000),
-        });
+      const NIK_HOST = 'youtube-mp3-audio-video-downloader.p.rapidapi.com';
+      recordRapidApiCall();
+      const rapidRes = await fetch(`https://${NIK_HOST}/get_mp3_download_link/${vId}`, {
+        headers: {
+          'x-rapidapi-host': NIK_HOST,
+          'x-rapidapi-key': RAPID_KEY,
+        },
+        signal: AbortSignal.timeout(12000),
+      });
 
-        if ([400, 401, 403, 404].includes(rapidRes.status)) {
-          console.warn(`[RapidAPI youtube-mp310] Status ${rapidRes.status}, switching to fallback...`);
-          break;
-        }
+      if (rapidRes.ok) {
+        const rapidData = (await rapidRes.json().catch(() => null)) as any;
+        const candidateUrls = [rapidData?.file, rapidData?.reserved_file].filter(
+          (u): u is string => typeof u === 'string' && u.startsWith('http')
+        );
 
-        if (rapidRes.ok) {
-          const rapidData = (await rapidRes.json().catch(() => null)) as any;
-          const extractedLink = rapidData?.downloadUrl || rapidData?.url || rapidData?.link || null;
-          if (extractedLink && typeof extractedLink === 'string' && extractedLink.startsWith('http')) {
-            try {
-              const audioFetch = await fetch(extractedLink, {
-                headers: {
-                  'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36',
-                  'Accept': '*/*',
-                },
-                signal: AbortSignal.timeout(12000),
-              });
-              if (audioFetch.ok) {
-                const buf = Buffer.from(await audioFetch.arrayBuffer());
-                if (buf.length > 1000) {
-                  return { buffer: buf, mimeType: 'audio/mpeg' };
-                }
-              } else {
-                console.warn(`[RapidAPI youtube-mp310] Audio stream fetch returned ${audioFetch.status}, switching to fallback...`);
-                break;
+        for (const candidateUrl of candidateUrls) {
+          try {
+            const audioFetch = await fetch(candidateUrl, {
+              headers: {
+                'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36',
+                'Accept': '*/*',
+              },
+              signal: AbortSignal.timeout(25000),
+            });
+            if (audioFetch.ok) {
+              const buf = Buffer.from(await audioFetch.arrayBuffer());
+              if (buf.length > 1000) {
+                return { buffer: buf, mimeType: 'audio/mpeg' };
               }
-            } catch (dlErr: any) {
-              console.warn('[RapidAPI youtube-mp310] Stream download error:', dlErr?.message);
-              break;
             }
-          }
-        }
-        if (attempt < 2) {
-          await new Promise((r) => setTimeout(r, 1000));
+          } catch {}
         }
       }
-    } catch (mp310Err: any) {
-      console.warn('[RapidAPI youtube-mp310] Primary error, proceeding to fallback:', mp310Err?.message);
+    } catch (nikErr: any) {
+      console.warn('[RapidAPI nikzeferis] Primary error, proceeding to fallback:', nikErr?.message);
     }
 
     // Provider 2 (Fallback): youtube-mp36 (Fast direct MP3 from 123tokyo CDN)
