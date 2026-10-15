@@ -222,14 +222,13 @@ export const AddYouTubeModal: React.FC<AddYouTubeModalProps> = ({
     input?.focus();
   };
 
-  // Primary Action: Fast server-side speech recognition & subtitle import
-  const handlePrimaryTranscribe = async () => {
+  const executeTranscribe = async (options: { forceDeepgram: boolean }) => {
     if (!url.trim() || !videoId) {
       setError('Вставьте корректную ссылку на видео из YouTube');
       return;
     }
 
-    if (existingLessonMatch) {
+    if (existingLessonMatch && !options.forceDeepgram) {
       if (onSelectExistingLesson) {
         onSelectExistingLesson(existingLessonMatch.episode);
         onClose();
@@ -243,7 +242,7 @@ export const AddYouTubeModal: React.FC<AddYouTubeModalProps> = ({
     setIsProcessing(true);
     setProcessStage('processing');
     setProgressPercent(20);
-    setStatusMessage('Проверка субтитров YouTube...');
+    setStatusMessage(options.forceDeepgram ? 'Запуск распознавания Deepgram AI...' : 'Загрузка субтитров YouTube...');
     setLiveSegments([]);
     isCancelledRef.current = false;
 
@@ -258,11 +257,10 @@ export const AddYouTubeModal: React.FC<AddYouTubeModalProps> = ({
       let dgRes: Response | null = null;
       let lastErr: any = null;
 
-      // Automatic double-check / retry (up to 2 attempts) so user never faces transient 10s/network glitches
       for (let attempt = 1; attempt <= 2; attempt++) {
         try {
           if (attempt > 1) {
-            setStatusMessage('Повторная автоматическая проверка субтитров...');
+            setStatusMessage('Повторная попытка...');
             await new Promise((r) => setTimeout(r, 1000));
           }
           if (isCancelledRef.current) return;
@@ -272,7 +270,7 @@ export const AddYouTubeModal: React.FC<AddYouTubeModalProps> = ({
             headers: {
               'Content-Type': 'application/json',
             },
-            body: JSON.stringify({ videoId, url }),
+            body: JSON.stringify({ videoId, url, forceDeepgram: options.forceDeepgram }),
           });
 
           if (res.ok) {
@@ -281,7 +279,7 @@ export const AddYouTubeModal: React.FC<AddYouTubeModalProps> = ({
           } else {
             let errJson: any = null;
             try { errJson = await res.json(); } catch {}
-            lastErr = new Error(errJson?.error || `Сервер распознавания вернул ошибку (${res.status})`);
+            lastErr = new Error(errJson?.error || `Сервер вернул ошибку (${res.status})`);
           }
         } catch (fetchErr: any) {
           lastErr = fetchErr;
@@ -296,7 +294,7 @@ export const AddYouTubeModal: React.FC<AddYouTubeModalProps> = ({
 
       const dgData = await dgRes.json();
       if (!dgData?.segments || dgData.segments.length === 0) {
-        throw new Error('Не удалось распознать речь в этом видео.');
+        throw new Error('Не удалось найти субтитры или распознать речь в этом видео.');
       }
 
       if (isCancelledRef.current) return;
@@ -320,11 +318,14 @@ export const AddYouTubeModal: React.FC<AddYouTubeModalProps> = ({
     } catch (err: any) {
       if (smoothProgressTimerRef.current) clearInterval(smoothProgressTimerRef.current);
       console.warn('Recognition error:', err);
-      setError(err?.message || 'Не удалось распознать видео. Попробуйте еще раз или используйте локальную обработку.');
+      setError(err?.message || 'Не удалось загрузить субтитры / распознать видео.');
       setProcessStage('idle');
       setIsProcessing(false);
     }
   };
+
+  const handleLoadSubtitles = () => executeTranscribe({ forceDeepgram: false });
+  const handleDeepgramTranscribe = () => executeTranscribe({ forceDeepgram: true });
 
   // Secondary Action: Local in-browser processing
   const handleLocalTranscribe = async () => {
@@ -616,23 +617,24 @@ export const AddYouTubeModal: React.FC<AddYouTubeModalProps> = ({
           </button>
 
           <div className="flex items-center gap-2">
-            {/* Fallback Local Button */}
+            {/* Load YouTube Subtitles Button */}
             <button
               type="button"
               disabled={isProcessing || !videoId}
-              onClick={handleLocalTranscribe}
-              className="px-3 py-2 rounded-xl text-xs font-medium text-slate-600 hover:text-slate-900 hover:bg-slate-100 border border-slate-200/60 transition-colors cursor-pointer disabled:opacity-40"
-              title="Локальное распознавание прямо в браузере через Whisper"
+              onClick={handleLoadSubtitles}
+              className="px-3.5 py-2 rounded-xl text-xs font-semibold text-slate-700 bg-slate-100 hover:bg-slate-200 border border-slate-200/80 transition-all cursor-pointer disabled:opacity-40 active:scale-95"
+              title="Загрузить готовые субтитры YouTube"
             >
-              Локально
+              {isProcessing ? 'Загрузка...' : 'Загрузить субтитры'}
             </button>
 
-            {/* Primary Action Button */}
+            {/* Deepgram Transcribe Button */}
             <button
               type="button"
               disabled={isProcessing || !videoId}
-              onClick={handlePrimaryTranscribe}
-              className="px-5 py-2 rounded-xl text-xs font-semibold text-white shadow-md active:scale-95 transition-all cursor-pointer flex items-center gap-2 disabled:opacity-40 disabled:pointer-events-none bg-slate-900 hover:bg-black"
+              onClick={handleDeepgramTranscribe}
+              className="px-4 py-2 rounded-xl text-xs font-semibold text-white shadow-md active:scale-95 transition-all cursor-pointer flex items-center gap-1.5 disabled:opacity-40 disabled:pointer-events-none bg-slate-900 hover:bg-black"
+              title="Распознать речь через Deepgram AI"
             >
               {isProcessing ? (
                 <>
@@ -641,7 +643,7 @@ export const AddYouTubeModal: React.FC<AddYouTubeModalProps> = ({
                 </>
               ) : (
                 <>
-                  <span>{existingLessonMatch ? 'Открыть' : 'Распознать и открыть'}</span>
+                  <span>Распознать через Deepgram</span>
                   <ArrowRight className="w-3.5 h-3.5" />
                 </>
               )}

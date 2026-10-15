@@ -274,17 +274,7 @@ app.all('/api/omdb', async (req, res) => {
 
 function parseSrtToCleanSegments(rawSrt: string) {
   const blocks = rawSrt.trim().replace(/\r\n/g, '\n').replace(/\r/g, '\n').split(/\n\n+/);
-  const segments: Array<{
-    id: string;
-    index: number;
-    start: number;
-    end: number;
-    startTime: number;
-    endTime: number;
-    text: string;
-    cleanText: string;
-    words: string[];
-  }> = [];
+  const rawFragments: Array<{ start: number; end: number; text: string }> = [];
 
   const timeRegex = /(?:(\d+):)?(\d{2}):(\d{2})[.,](\d{3})\s*-->\s*(?:(\d+):)?(\d{2}):(\d{2})[.,](\d{3})/;
 
@@ -323,88 +313,134 @@ function parseSrtToCleanSegments(rawSrt: string) {
       .replace(/&#x27;/g, "'")
       .replace(/&apos;/g, "'")
       .replace(/&nbsp;/g, ' ')
-      .replace(/&#\d+;/g, '')
-      .replace(/&[a-z]+;/gi, '')
       .replace(/\[[^\]]*\]/g, '')
       .replace(/\([^)]*\)/g, '')
       .replace(/\{[^}]*\}/g, '')
-      .replace(/[♪♫#*\\_]/g, '')
+      .replace(/[♪♫#*\\]/g, '')
       .replace(/^[\s\-–—>»]+/, '')
       .replace(/[\[\](){}]/g, '')
       .replace(/\s+/g, ' ')
       .trim();
 
     if (cleaned.length > 0 && end > start) {
-      const prev = segments[segments.length - 1];
-      const roundedEnd = Math.round(end * 100) / 100;
-      if (prev && prev.text.toLowerCase() === cleaned.toLowerCase()) {
-        prev.end = Math.max(prev.end, roundedEnd);
-        prev.endTime = Math.max(prev.endTime, roundedEnd);
-      } else if (prev && cleaned.startsWith(prev.text)) {
-        prev.text = cleaned;
-        prev.cleanText = cleaned.replace(/[^\w\s']/gi, '').toLowerCase();
-        prev.words = cleaned.split(/\s+/).filter(Boolean);
-        prev.end = Math.max(prev.end, roundedEnd);
-        prev.endTime = Math.max(prev.endTime, roundedEnd);
-      } else {
-        segments.push({
-          id: `seg-${segments.length + 1}`,
-          index: segments.length,
-          start: Math.round(start * 100) / 100,
-          end: roundedEnd,
-          startTime: Math.round(start * 100) / 100,
-          endTime: roundedEnd,
-          text: cleaned,
-          cleanText: cleaned.replace(/[^\w\s']/gi, '').toLowerCase(),
-          words: cleaned.split(/\s+/).filter(Boolean),
-        });
-      }
+      rawFragments.push({ start, end, text: cleaned });
     }
   }
 
-  return segments;
+  if (rawFragments.length === 0) return [];
+
+  const sentenceSegments: Array<{
+    id: string;
+    index: number;
+    start: number;
+    end: number;
+    startTime: number;
+    endTime: number;
+    text: string;
+    cleanText: string;
+    words: string[];
+  }> = [];
+
+  let currentStart = rawFragments[0].start;
+  let currentEnd = rawFragments[0].end;
+  let accumulatedText = rawFragments[0].text;
+
+  for (let i = 1; i < rawFragments.length; i++) {
+    const nextFrag = rawFragments[i];
+    const prevText = accumulatedText.trim();
+    const isTerminal = /[.!?]$/.test(prevText);
+    const timeGap = nextFrag.start - currentEnd;
+
+    // Check duplicate or prefix
+    if (nextFrag.text.toLowerCase() === prevText.toLowerCase()) {
+      currentEnd = Math.max(currentEnd, nextFrag.end);
+      continue;
+    }
+    if (nextFrag.text.startsWith(prevText)) {
+      accumulatedText = nextFrag.text;
+      currentEnd = Math.max(currentEnd, nextFrag.end);
+      continue;
+    }
+
+    // Merge fragments into full complete spoken sentences unless previous ended with terminal punctuation or pause > 1.2s
+    const shouldMerge = !isTerminal && timeGap <= 1.2;
+
+    if (shouldMerge) {
+      currentEnd = Math.max(currentEnd, nextFrag.end);
+      accumulatedText += ' ' + nextFrag.text;
+    } else {
+      const clean = accumulatedText.trim();
+      if (clean.length > 0) {
+        sentenceSegments.push({
+          id: `seg-${sentenceSegments.length + 1}`,
+          index: sentenceSegments.length,
+          start: Math.round(currentStart * 100) / 100,
+          end: Math.round(currentEnd * 100) / 100,
+          startTime: Math.round(currentStart * 100) / 100,
+          endTime: Math.round(currentEnd * 100) / 100,
+          text: clean,
+          cleanText: clean.replace(/[^\w\s']/gi, '').toLowerCase(),
+          words: clean.split(/\s+/).filter(Boolean),
+        });
+      }
+      currentStart = nextFrag.start;
+      currentEnd = nextFrag.end;
+      accumulatedText = nextFrag.text;
+    }
+  }
+
+  if (accumulatedText.trim().length > 0) {
+    const clean = accumulatedText.trim();
+    sentenceSegments.push({
+      id: `seg-${sentenceSegments.length + 1}`,
+      index: sentenceSegments.length,
+      start: Math.round(currentStart * 100) / 100,
+      end: Math.round(currentEnd * 100) / 100,
+      startTime: Math.round(currentStart * 100) / 100,
+      endTime: Math.round(currentEnd * 100) / 100,
+      text: clean,
+      cleanText: clean.replace(/[^\w\s']/gi, '').toLowerCase(),
+      words: clean.split(/\s+/).filter(Boolean),
+    });
+  }
+
+  return sentenceSegments;
 }
 
 // Helper to fetch existing YouTube captions via RapidAPI (nikzeferis)
 async function fetchRapidCaptions(vId: string, rapidKey: string): Promise<any[] | null> {
   if (!rapidKey) return null;
-  const CAPTIONS_HOST = 'youtube-captions-transcript-subtitles-video-combiner.p.rapidapi.com';
+  try {
+    const CAPTIONS_HOST = 'youtube-captions-transcript-subtitles-video-combiner.p.rapidapi.com';
+    let res = await fetch(`https://${CAPTIONS_HOST}/download-srt/${vId}?lang=en`, {
+      headers: {
+        'x-rapidapi-key': rapidKey,
+        'x-rapidapi-host': CAPTIONS_HOST,
+      },
+      signal: AbortSignal.timeout(6000),
+    });
 
-  for (let attempt = 1; attempt <= 2; attempt++) {
-    try {
-      let res = await fetch(`https://${CAPTIONS_HOST}/download-srt/${vId}?lang=en`, {
+    if (!res.ok) {
+      res = await fetch(`https://${CAPTIONS_HOST}/download-srt/${vId}`, {
         headers: {
           'x-rapidapi-key': rapidKey,
           'x-rapidapi-host': CAPTIONS_HOST,
         },
         signal: AbortSignal.timeout(6000),
       });
+    }
 
-      if (!res.ok) {
-        res = await fetch(`https://${CAPTIONS_HOST}/download-srt/${vId}`, {
-          headers: {
-            'x-rapidapi-key': rapidKey,
-            'x-rapidapi-host': CAPTIONS_HOST,
-          },
-          signal: AbortSignal.timeout(6000),
-        });
-      }
-
-      if (res.ok) {
-        const srtText = await res.text();
-        if (srtText && srtText.includes('-->')) {
-          const segments = parseSrtToCleanSegments(srtText);
-          if (segments.length > 0) {
-            return segments;
-          }
+    if (res.ok) {
+      const srtText = await res.text();
+      if (srtText && srtText.includes('-->')) {
+        const segments = parseSrtToCleanSegments(srtText);
+        if (segments.length > 0) {
+          return segments;
         }
       }
-    } catch (e: any) {
-      console.warn(`[RapidAPI Captions] Attempt ${attempt} warning:`, e?.message);
     }
-    if (attempt < 2) {
-      await new Promise((r) => setTimeout(r, 600));
-    }
+  } catch (e: any) {
+    console.warn('[RapidAPI Captions] Warning:', e?.message);
   }
   return null;
 }
@@ -622,26 +658,30 @@ app.post('/api/deepgram/transcribe', async (req, res) => {
     // Direct audio URL via JSON payload
     let targetAudioUrl = parsedBody?.audioUrl || null;
 
-    // 1. If videoId is present, check RapidAPI subtitles FIRST!
+    const forceDeepgram = Boolean(req.query?.forceDeepgram || parsedBody?.forceDeepgram);
+
+    // 1. If videoId is present, check RapidAPI subtitles unless forceDeepgram is set
     if (!audioBuffer && !targetAudioUrl && videoId) {
       const RAPID_KEY = (process.env.RAPIDAPI_KEY || process.env.VITE_RAPIDAPI_KEY || '').trim().replace(/^["']|["']$/g, '');
       if (RAPID_KEY) {
-        // Step 1: Check existing YouTube captions (nikzeferis)
-        try {
-          const rapidCaptions = await fetchRapidCaptions(videoId, RAPID_KEY);
-          if (rapidCaptions && rapidCaptions.length > 0) {
-            return res.json({
-              success: true,
-              source: 'rapidapi-captions',
-              count: rapidCaptions.length,
-              segments: rapidCaptions,
-            });
+        if (!forceDeepgram) {
+          // Step 1: Check existing YouTube captions (nikzeferis)
+          try {
+            const rapidCaptions = await fetchRapidCaptions(videoId, RAPID_KEY);
+            if (rapidCaptions && rapidCaptions.length > 0) {
+              return res.json({
+                success: true,
+                source: 'rapidapi-captions',
+                count: rapidCaptions.length,
+                segments: rapidCaptions,
+              });
+            }
+          } catch (captionsErr: any) {
+            console.warn('[Deepgram Transcribe] RapidAPI Captions check error:', captionsErr?.message);
           }
-        } catch (captionsErr: any) {
-          console.warn('[Deepgram Transcribe] RapidAPI Captions check error:', captionsErr?.message);
         }
 
-        // Step 2: If no captions, extract audio via youtube-mp36 for Deepgram AI transcription
+        // Step 2: Download MP3 audio via youtube-mp36 for Deepgram AI transcription
         try {
           const rapidResult = await fetchRapidAudioBuffer(videoId, RAPID_KEY);
           if (rapidResult && rapidResult.buffer.length > 1000) {

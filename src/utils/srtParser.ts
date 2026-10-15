@@ -179,9 +179,9 @@ export function normalizeSegmentsToMaxTwoLines(rawSegments: DictationSegment[]):
  */
 export function processCuesIntoDictationSegments(
   cues: SubtitleCue[],
-  options: { mergeShortSentences?: boolean; minWordsPerSegment?: number } = {}
+  options: { mergeShortSentences?: boolean; minWordsPerSegment?: number; keepFullSentences?: boolean } = {}
 ): DictationSegment[] {
-  const { mergeShortSentences = false } = options;
+  const { mergeShortSentences = false, keepFullSentences = false } = options;
   if (cues.length === 0) return [];
 
   // Filter out empty or duplicate cues and sort by startTime
@@ -216,14 +216,24 @@ export function processCuesIntoDictationSegments(
     for (let i = 1; i < cleanCues.length; i++) {
       const cue = cleanCues[i];
       const timeGap = cue.startTime - currentEnd;
-      const currentWordCount = accumulatedText.split(/\s+/).filter(Boolean).length;
-      
-      // Only merge if the previous fragment was a single broken word/fragment,
-      // and there is zero pause (continuous speech), but never exceed 8 words.
-      const shouldMerge = timeGap >= -0.1 && timeGap <= 0.2 && currentWordCount <= 2 && (currentWordCount + cue.text.split(/\s+/).length <= 8);
+      const isTerminal = /[.!?]$/.test(accumulatedText.trim());
+
+      // Check if duplicate or prefix
+      if (cue.text.trim().toLowerCase() === accumulatedText.trim().toLowerCase()) {
+        currentEnd = Math.max(currentEnd, cue.endTime);
+        continue;
+      }
+      if (cue.text.trim().startsWith(accumulatedText.trim())) {
+        accumulatedText = cue.text.trim();
+        currentEnd = Math.max(currentEnd, cue.endTime);
+        continue;
+      }
+
+      // Merge into full complete sentences unless previous ended with terminal punctuation (.!?) or there is a gap > 1.2s
+      const shouldMerge = !isTerminal && timeGap <= 1.2;
 
       if (shouldMerge) {
-        currentEnd = cue.endTime;
+        currentEnd = Math.max(currentEnd, cue.endTime);
         accumulatedText += ' ' + cue.text.trim();
       } else {
         const clean = accumulatedText.trim();
@@ -261,6 +271,9 @@ export function processCuesIntoDictationSegments(
     rawResult = segments;
   }
 
-  // Guarantees all segments never exceed 2 visual lines (max 8-10 words per phrase)
+  if (keepFullSentences) {
+    return rawResult;
+  }
+
   return normalizeSegmentsToMaxTwoLines(rawResult);
 }

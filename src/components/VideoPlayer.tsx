@@ -849,7 +849,8 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
       speechSessionRef.current?.abort();
     }
     if (playerMode === 'practice') {
-      setShowPracticeOverlay(false);
+      setShowPracticeOverlay(true);
+      focusWordOrTextInput();
     }
     setShowCheckmark(false);
     setIsReinforcementReplay(false);
@@ -1118,8 +1119,11 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
     }
 
     setReplaysCount(prev => prev + 1);
-    // In practice mode, keep the word boxes/squares visible during replay so user can follow along
+    // In practice mode, keep the word boxes/squares visible during replay so user can follow along and type
     setShowPracticeOverlay(true);
+    setTimeout(() => {
+      focusWordOrTextInput();
+    }, 60);
     setShowCheckmark(false);
     setIsReinforcementReplay(false);
     isReinforcementReplayRef.current = false;
@@ -1172,7 +1176,12 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
       setVoiceState('idle');
       setVoiceErrorMessage(null);
       speechSessionRef.current?.abort();
-      setShowPracticeOverlay(false);
+      if (playerMode === 'practice') {
+        setShowPracticeOverlay(true);
+        setTimeout(() => focusWordOrTextInput(), 60);
+      } else {
+        setShowPracticeOverlay(false);
+      }
       setShowCheckmark(false);
       setIsReinforcementReplay(false);
       isReinforcementReplayRef.current = false;
@@ -1722,7 +1731,8 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
             }
           }
           if (playerMode === 'practice') {
-            setShowPracticeOverlay(false);
+            setShowPracticeOverlay(true);
+            focusWordOrTextInput();
           } else {
             setShowPracticeOverlay(false);
           }
@@ -1742,7 +1752,12 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
       if (activeSegment && (video.currentTime >= (activeSegment.endTime + subtitleOffset))) {
         video.currentTime = Math.max(0, activeSegment.startTime + subtitleOffset);
       }
-      setShowPracticeOverlay(false);
+      if (playerMode === 'practice') {
+        setShowPracticeOverlay(true);
+        focusWordOrTextInput();
+      } else {
+        setShowPracticeOverlay(false);
+      }
       video.play().then(() => {
         setIsPlaying(true);
         setPlayPauseIndicator('play');
