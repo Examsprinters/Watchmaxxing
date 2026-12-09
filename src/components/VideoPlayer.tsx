@@ -41,6 +41,7 @@ import { QuickSubtitleModal } from './QuickSubtitleModal';
 import { DictationSegment, DictationSettings, SegmentEvaluation } from '../types/dictation';
 import { evaluateTranscription } from '../utils/diffChecker';
 import { PlayerControlsHelpModal } from './PlayerControlsHelpModal';
+import { LeftTimecodesPopup } from './LeftTimecodesPopup';
 import { parseSRT, parseVTT, processCuesIntoDictationSegments } from '../utils/srtParser';
 import { isYouTubeUrl, extractYouTubeId, loadYouTubeIFrameAPI } from '../utils/youtubeService';
 import { 
@@ -2043,6 +2044,52 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
     setHoverScrubTime(null);
     setIsDraggingScrubber(false);
   };
+
+  // Jump directly to a pasted chapter/timecode from the left popup
+  const handleSeekToChapterTime = useCallback((rawSeconds: number, chapterTitle?: string) => {
+    const targetTime = Math.max(0, duration > 0 ? Math.min(rawSeconds, duration) : rawSeconds);
+
+    setShowCheckmark(false);
+    setIsReinforcementReplay(false);
+    isReinforcementReplayRef.current = false;
+    isReplayingCueRef.current = false;
+    isSeekingToReplayStartRef.current = false;
+    hasAdvancedCurrentSegmentRef.current = false;
+    isTransitioningRef.current = false;
+    if (autoAdvanceTimerRef.current) {
+      clearTimeout(autoAdvanceTimerRef.current);
+      autoAdvanceTimerRef.current = null;
+    }
+
+    if (segments.length > 0) {
+      const nextSegIdx = segments.findIndex(
+        (s) => (s.endTime + subtitleOffset) > targetTime + 0.15
+      );
+      if (nextSegIdx !== -1) {
+        onSelectSegment(nextSegIdx);
+      } else if (playerMode === 'practice') {
+        switchPlayerMode('watch');
+      }
+    }
+
+    if (isYouTube) {
+      if (ytPlayerRef.current && isYtReadyRef.current) {
+        ytPlayerRef.current.setPlaybackRate?.(playbackSpeed);
+        ytPlayerRef.current.seekTo(targetTime, true);
+        ytPlayerRef.current.playVideo();
+        setIsPlaying(true);
+      }
+    } else if (videoRef.current) {
+      videoRef.current.playbackRate = playbackSpeed;
+      videoRef.current.currentTime = targetTime;
+      videoRef.current.play().then(() => setIsPlaying(true)).catch(console.warn);
+    }
+
+    setCurrentTime(targetTime);
+    const label = chapterTitle ? `${formatTime(targetTime)} · ${chapterTitle}` : formatTime(targetTime);
+    setSyncFeedbackBadge(label);
+    setTimeout(() => setSyncFeedbackBadge(null), 1600);
+  }, [duration, segments, subtitleOffset, onSelectSegment, playerMode, switchPlayerMode, isYouTube, playbackSpeed]);
 
   // CHECK TRANSCRIPTION & SHOW COMPARISON RESULT
   const handleCheckTranscription = useCallback((overrideText?: string, forceReplay = false) => {
@@ -4635,6 +4682,15 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
           setSyncFeedbackBadge(`Субтитры добавлены (${enSegs.length} фраз)!`);
           setTimeout(() => setSyncFeedbackBadge(null), 2500);
         }}
+      />
+
+      {/* Left-edge hover popup for pasting timecodes & titles to click through the video */}
+      <LeftTimecodesPopup
+        videoKey={ytVideoId || (videoUrl && !videoUrl.startsWith('blob:') ? videoUrl : episodeTitle) || videoUrl || 'default'}
+        currentTime={currentTime}
+        onSeekToTime={handleSeekToChapterTime}
+        fullscreenContainer={containerRef.current}
+        isFullscreen={isFullscreen}
       />
     </div>
   );
