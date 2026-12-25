@@ -38,8 +38,29 @@ export const OroroNavbar: React.FC<OroroNavbarProps> = ({
           </div>
         </div>
 
-        {/* Right: Search Bar with Dropdown */}
+        {/* Center/Right: Course links & Search Bar */}
         <div className="flex items-center gap-2 sm:gap-3">
+          <div className="hidden md:flex items-center gap-1.5 text-xs">
+            <a
+              href="https://examsprint.ru"
+              target="_blank"
+              rel="noopener noreferrer"
+              className="px-3 py-1.5 rounded-full bg-black/[0.035] hover:bg-black/[0.07] border border-black/[0.06] text-slate-700 hover:text-blue-600 font-medium transition-colors whitespace-nowrap"
+              title="Подготовка к ОГЭ и ЕГЭ"
+            >
+              ОГЭ / ЕГЭ
+            </a>
+            <a
+              href="https://t.me/storyansweringbot"
+              target="_blank"
+              rel="noopener noreferrer"
+              className="px-3 py-1.5 rounded-full bg-black/[0.035] hover:bg-black/[0.07] border border-black/[0.06] text-slate-700 hover:text-blue-600 font-medium transition-colors whitespace-nowrap"
+              title="Курс английского для начинающих в Telegram"
+            >
+              Курс для начинающих
+            </a>
+          </div>
+
           {onAddSeries && (
             <SeriesSearchDropdown 
               existingSeriesList={existingSeriesList}
