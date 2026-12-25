@@ -208,6 +208,33 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
             </div>
           </div>
 
+          {/* Phrase End Tail Padding */}
+          <div className="pt-1 pb-3 border-b border-black/[0.06]">
+            <div className="text-sm font-semibold text-slate-900">Хвост в конце фразы</div>
+            <p className="text-xs text-slate-500 font-normal mb-2">
+              Доигрывать концовку дольше, не смещая начало субтитров (не залезая на следующую фразу)
+            </p>
+            <div className="flex gap-2">
+              {[0, 0.2, 0.4, 0.6].map(tail => {
+                const isActive = (settings.phraseEndTailSeconds ?? 0) === tail;
+                return (
+                  <button
+                    key={tail}
+                    type="button"
+                    onClick={() => update('phraseEndTailSeconds', tail)}
+                    className={`flex-1 py-2 text-xs font-mono font-medium rounded-xl border transition-all cursor-pointer ${
+                      isActive
+                        ? 'bg-slate-900 text-white border-slate-900 shadow-2xs'
+                        : 'bg-black/[0.03] text-slate-700 border-black/[0.06] hover:bg-black/[0.06]'
+                    }`}
+                  >
+                    {tail === 0 ? '0с' : `+${tail}с`}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
           {/* API Keys Configuration (Only RapidAPI, Deepgram, OMDb) */}
           <div className="pt-1 space-y-3">
             <div className="flex items-center justify-between">

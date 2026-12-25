@@ -119,4 +119,5 @@ export interface DictationSettings {
   strictCapitalization: boolean;
   autoAdvanceOnSuccess: boolean;
   playbackLoopCount: number; // how many times to replay automatically before wait
+  phraseEndTailSeconds?: number; // extra tail time (seconds) after cue endTime before pausing
 }

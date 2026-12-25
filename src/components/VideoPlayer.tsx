@@ -187,12 +187,31 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
   const replayEndTimeRef = useRef<number>(0);
   const replayStartedAtRef = useRef<number>(0);
   const autoAdvanceTimerRef = useRef<NodeJS.Timeout | null>(null);
+  const completionHoldTimerRef = useRef<NodeJS.Timeout | null>(null);
+  const isCompletionHoldRef = useRef<boolean>(false);
+  const replayPlayRetryTimerRef = useRef<NodeJS.Timeout | null>(null);
+  const micSettleTimerRef = useRef<NodeJS.Timeout | null>(null);
+  const lastMicClosedAtRef = useRef<number>(0);
+  const currentTimeRef = useRef<number>(0);
+  const lastUiTimeUpdateRef = useRef<number>(0);
 
   useEffect(() => {
     return () => {
       if (autoAdvanceTimerRef.current) {
         clearTimeout(autoAdvanceTimerRef.current);
         autoAdvanceTimerRef.current = null;
+      }
+      if (completionHoldTimerRef.current) {
+        clearTimeout(completionHoldTimerRef.current);
+        completionHoldTimerRef.current = null;
+      }
+      if (replayPlayRetryTimerRef.current) {
+        clearTimeout(replayPlayRetryTimerRef.current);
+        replayPlayRetryTimerRef.current = null;
+      }
+      if (micSettleTimerRef.current) {
+        clearTimeout(micSettleTimerRef.current);
+        micSettleTimerRef.current = null;
       }
     };
   }, []);
@@ -309,11 +328,23 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
 
   const [showPracticeOverlay, setShowPracticeOverlay] = useState<boolean>(false);
   const [userInput, setUserInput] = useState<string>('');
+  const userInputRef = useRef<string>(userInput);
+  userInputRef.current = userInput;
   const [hintsRevealed, setHintsRevealed] = useState<number>(0);
   const [replaysCount, setReplaysCount] = useState<number>(0);
   const [currentDiff, setCurrentDiff] = useState<SegmentEvaluation | null>(null);
   const [showCheckmark, setShowCheckmark] = useState<boolean>(false);
   const [isReinforcementReplay, setIsReinforcementReplay] = useState<boolean>(false);
+  const [isCompletionHold, setIsCompletionHold] = useState<boolean>(false);
+
+  const clearCompletionHold = useCallback(() => {
+    if (completionHoldTimerRef.current) {
+      clearTimeout(completionHoldTimerRef.current);
+      completionHoldTimerRef.current = null;
+    }
+    isCompletionHoldRef.current = false;
+    setIsCompletionHold(false);
+  }, []);
 
   // Voice Mode State (100% local, browser speech recognition)
   const [voiceState, setVoiceState] = useState<VoiceState>('idle');
@@ -324,13 +355,7 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
   const speechSessionRef = useRef<BrowserSpeechSession | null>(null);
 
   // Practice Input Method: 'type' (Напечатать) or 'voice' (Озвучить)
-  const [practiceInputMethod, setPracticeInputMethod] = useState<'type' | 'voice'>(() => {
-    try {
-      return (localStorage.getItem('dictalearn_input_method') as 'type' | 'voice') || 'type';
-    } catch {
-      return 'type';
-    }
-  });
+  const [practiceInputMethod, setPracticeInputMethod] = useState<'type' | 'voice'>('type');
   const practiceInputMethodRef = useRef<'type' | 'voice'>(practiceInputMethod);
   practiceInputMethodRef.current = practiceInputMethod;
 
@@ -366,6 +391,24 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
     setTimeout(() => setSyncFeedbackBadge(null), 1500);
   }, []);
 
+  const phraseEndTailSeconds = settings.phraseEndTailSeconds ?? 0;
+
+  // Compute cue endTime with optional tail padding, capped so it never bleeds into the next phrase
+  const getEffectiveCueEndTime = useCallback((segIndex: number): number => {
+    const seg = segments[segIndex];
+    if (!seg) return 0;
+    const rawEnd = seg.endTime + subtitleOffset;
+    if (phraseEndTailSeconds <= 0) return rawEnd;
+    const nextSeg = segments[segIndex + 1];
+    if (nextSeg) {
+      const nextStart = nextSeg.startTime + subtitleOffset;
+      if (nextStart > rawEnd) {
+        return Math.min(rawEnd + phraseEndTailSeconds, Math.max(rawEnd, nextStart - 0.05));
+      }
+    }
+    return rawEnd + phraseEndTailSeconds;
+  }, [segments, subtitleOffset, phraseEndTailSeconds]);
+
   const activeSegment = segments[activeSegmentIndex];
   const isCurrentSegmentCompleted = Boolean(activeSegment && evaluations[activeSegment.id]?.isFullyCorrect);
 
@@ -390,11 +433,13 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
     setHintsRevealed(0);
     setVoiceState('idle');
     setVoiceErrorMessage(null);
+    voiceCompletionTriggeredRef.current = false;
+    clearCompletionHold();
     speechSessionRef.current?.abort();
     setShowPracticeOverlay(true);
     setSyncFeedbackBadge('Фраза сброшена: введите слова заново');
     setTimeout(() => setSyncFeedbackBadge(null), 1500);
-  }, [activeSegment, onSaveEvaluation]);
+  }, [activeSegment, onSaveEvaluation, clearCompletionHold]);
 
   // Difficulty level ('easy' shows translucent word squares with first letters and word count)
   const difficulty = settings.difficultyMode || 'easy';
@@ -418,6 +463,26 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
   const voiceTargetModeRef = useRef<'auto' | 'full' | 'remainder'>('auto');
   voiceTargetModeRef.current = voiceTargetMode;
   const voiceBaseInputsRef = useRef<Record<number, string>>({});
+  const voiceBaseTextRef = useRef<string>('');
+  const voiceCompletionTriggeredRef = useRef<boolean>(false);
+  const interimThrottleTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  // Cleanly tear down active mic capture and record timestamp so CoreAudio/Bluetooth settles before video replay
+  const releaseVoiceMicrophone = useCallback(() => {
+    if (interimThrottleTimerRef.current) {
+      clearTimeout(interimThrottleTimerRef.current);
+      interimThrottleTimerRef.current = null;
+    }
+    const wasActive = Boolean(speechSessionRef.current?.active);
+    if (speechSessionRef.current) {
+      speechSessionRef.current.abort();
+    }
+    if (wasActive) {
+      lastMicClosedAtRef.current = Date.now();
+    }
+    setVoiceState('idle');
+    setInterimVoiceText('');
+  }, []);
 
   // Words and punctuation breakdown for in-place typing
   const parsedWords = useMemo(() => {
@@ -831,6 +896,106 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
     }
   }, [onChangeVideoUrl, onUpdateSegments, onUpdateRussianSegments]);
 
+  // Reliable playback starter for both YouTube IFrame API and HTML5 <video>
+  // Waits briefly (~185ms) if the hardware microphone was just released so macOS CoreAudio/Bluetooth
+  // switches back from HFP mic mode to stereo A2DP output without dropping video frames or stuttering.
+  const startPlaybackAt = useCallback((options: {
+    targetTime: number;
+    speed: number;
+    shouldSeek: boolean;
+    shouldContinue?: () => boolean;
+  }) => {
+    const { targetTime, speed, shouldSeek, shouldContinue } = options;
+
+    if (replayPlayRetryTimerRef.current) {
+      clearTimeout(replayPlayRetryTimerRef.current);
+      replayPlayRetryTimerRef.current = null;
+    }
+    if (micSettleTimerRef.current) {
+      clearTimeout(micSettleTimerRef.current);
+      micSettleTimerRef.current = null;
+    }
+
+    if (speechSessionRef.current?.active) {
+      releaseVoiceMicrophone();
+    }
+
+    const executePlay = () => {
+      if (shouldContinue && !shouldContinue()) return;
+
+      if (isYouTube) {
+        if (ytPlayerRef.current && isYtReadyRef.current) {
+          const curRate = ytPlayerRef.current.getPlaybackRate?.();
+          if (typeof curRate !== 'number' || Math.abs(curRate - speed) > 0.01) {
+            ytPlayerRef.current.setPlaybackRate?.(speed);
+          }
+          if (shouldSeek) {
+            ytPlayerRef.current.seekTo(targetTime, true);
+            currentTimeRef.current = targetTime;
+            setCurrentTime(targetTime);
+          }
+          ytPlayerRef.current.playVideo();
+          setIsPlaying(true);
+
+          const ensureYtPlaying = (attempt: number) => {
+            if (shouldContinue && !shouldContinue()) return;
+            if (!ytPlayerRef.current) return;
+            const st = ytPlayerRef.current.getPlayerState?.();
+            if (st !== 1) {
+              if (st !== 3) {
+                ytPlayerRef.current.playVideo();
+                setIsPlaying(true);
+              }
+              if (attempt < 5) {
+                replayPlayRetryTimerRef.current = setTimeout(() => ensureYtPlaying(attempt + 1), 160);
+              }
+            }
+          };
+          replayPlayRetryTimerRef.current = setTimeout(() => ensureYtPlaying(1), 140);
+        }
+        return;
+      }
+
+      const video = videoRef.current;
+      if (!video) return;
+
+      if (Math.abs(video.playbackRate - speed) > 0.01) {
+        video.playbackRate = speed;
+      }
+      if (shouldSeek) {
+        video.currentTime = targetTime;
+        currentTimeRef.current = targetTime;
+        setCurrentTime(targetTime);
+        const ensureHtml5Playing = () => {
+          if (shouldContinue && !shouldContinue()) return;
+          if (video.paused) {
+            video.play().then(() => {
+              if (!video.paused) setIsPlaying(true);
+            }).catch(console.warn);
+          }
+        };
+        video.addEventListener('seeked', ensureHtml5Playing, { once: true });
+      }
+      video.play().then(() => {
+        if (!video.paused) setIsPlaying(true);
+      }).catch(console.warn);
+    };
+
+    const sinceMicClosed = Date.now() - lastMicClosedAtRef.current;
+    if (sinceMicClosed < 185) {
+      if (shouldSeek) {
+        currentTimeRef.current = targetTime;
+        setCurrentTime(targetTime);
+      }
+      micSettleTimerRef.current = setTimeout(() => {
+        micSettleTimerRef.current = null;
+        executePlay();
+      }, 185 - sinceMicClosed);
+    } else {
+      executePlay();
+    }
+  }, [isYouTube, releaseVoiceMicrophone]);
+
   // Helper: jump to a specific subtitle cue and play it
   const playCue = useCallback((index: number, speed = playbackSpeed, forceSeek = false) => {
     if (index < 0 || index >= segments.length) return;
@@ -845,14 +1010,15 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
       setRevealedWordIndices(new Set());
       setCurrentDiff(null);
       setHintsRevealed(0);
-      setVoiceState('idle');
       setVoiceErrorMessage(null);
-      speechSessionRef.current?.abort();
+      voiceCompletionTriggeredRef.current = false;
+      releaseVoiceMicrophone();
     }
     if (playerMode === 'practice') {
       setShowPracticeOverlay(true);
       focusWordOrTextInput();
     }
+    clearCompletionHold();
     setShowCheckmark(false);
     setIsReinforcementReplay(false);
     isReinforcementReplayRef.current = false;
@@ -866,44 +1032,28 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
     }
 
     const targetStartTime = Math.max(0, seg.startTime + subtitleOffset);
-    const targetEndTime = seg.endTime + subtitleOffset;
+    const targetEndTime = getEffectiveCueEndTime(index);
     const prevSegEndTime = index > 0 
       ? Math.max(0, segments[index - 1].endTime + subtitleOffset) 
       : 0;
 
     // Check current video position
     const curTime = isYouTube 
-      ? (ytPlayerRef.current?.getCurrentTime?.() ?? currentTime)
-      : (videoRef.current?.currentTime ?? currentTime);
+      ? (ytPlayerRef.current?.getCurrentTime?.() ?? currentTimeRef.current)
+      : (videoRef.current?.currentTime ?? currentTimeRef.current);
 
     // Continuous playback: if video is currently positioned before or within this phrase (from prev phrase end to this phrase end):
     // Let the audio flow naturally. Seek only if video is far away or already past this phrase!
     const isNaturalFlow = !forceSeek && curTime <= targetEndTime && curTime >= (prevSegEndTime - 0.5);
     const shouldSeek = !isNaturalFlow;
 
-    if (isYouTube) {
-      if (ytPlayerRef.current && isYtReadyRef.current) {
-        ytPlayerRef.current.setPlaybackRate?.(speed);
-        if (shouldSeek) {
-          ytPlayerRef.current.seekTo(targetStartTime, true);
-          setCurrentTime(targetStartTime);
-        }
-        ytPlayerRef.current.playVideo();
-        setIsPlaying(true);
-      }
-      return;
-    }
-
-    const video = videoRef.current;
-    if (!video) return;
-
-    video.playbackRate = speed;
-    if (shouldSeek) {
-      video.currentTime = targetStartTime;
-      setCurrentTime(targetStartTime);
-    }
-    video.play().then(() => setIsPlaying(true)).catch(console.warn);
-  }, [segments, onSelectSegment, playbackSpeed, subtitleOffset, activeSegmentIndex, playerMode, isYouTube, currentTime]);
+    startPlaybackAt({
+      targetTime: targetStartTime,
+      speed,
+      shouldSeek,
+      shouldContinue: () => !isTransitioningRef.current,
+    });
+  }, [segments, onSelectSegment, playbackSpeed, subtitleOffset, activeSegmentIndex, playerMode, isYouTube, startPlaybackAt, getEffectiveCueEndTime, releaseVoiceMicrophone]);
 
   // Focus helper: visually highlights the active word box or the first unfilled word box
   const focusWordOrTextInput = useCallback(() => {
@@ -978,7 +1128,7 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
       setShowRuSubtitles(false);
 
       // 3. Seamlessly find the subtitle segment for current video time
-      const curTime = video ? video.currentTime : currentTime;
+      const curTime = video ? video.currentTime : currentTimeRef.current;
       if (segments.length > 0) {
         let segIdx = segments.findIndex(
           s => curTime >= (s.startTime + subtitleOffset - 0.1) && curTime <= (s.endTime + subtitleOffset + 0.3)
@@ -1063,22 +1213,31 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
     showRuSubtitles,
     segments,
     localRussianSegments.length,
-    currentTime,
     subtitleOffset,
     activeSegmentIndex,
     onSelectSegment,
     focusWordOrTextInput,
-    playbackSpeed
+    playbackSpeed,
+    isYouTube
   ]);
 
   // Robust pause helper: pauses video, restores regular playbackSpeed (reverting 0.75x), shows boxes, and focuses input
   const pauseAtCueEnd = useCallback((targetEndTime: number) => {
+    clearCompletionHold();
     isReplayingCueRef.current = false;
     isReinforcementReplayRef.current = false;
     isSeekingToReplayStartRef.current = false;
     if (autoAdvanceTimerRef.current) {
       clearTimeout(autoAdvanceTimerRef.current);
       autoAdvanceTimerRef.current = null;
+    }
+    if (replayPlayRetryTimerRef.current) {
+      clearTimeout(replayPlayRetryTimerRef.current);
+      replayPlayRetryTimerRef.current = null;
+    }
+    if (micSettleTimerRef.current) {
+      clearTimeout(micSettleTimerRef.current);
+      micSettleTimerRef.current = null;
     }
 
     if (isYouTube) {
@@ -1114,9 +1273,20 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
   const replayCurrentCue = useCallback((speed = 1.0) => {
     if (!activeSegment) return;
 
+    // Stop any active voice recognition before replaying so mic audio doesn't stall playback
+    releaseVoiceMicrophone();
+
     if (autoAdvanceTimerRef.current) {
       clearTimeout(autoAdvanceTimerRef.current);
       autoAdvanceTimerRef.current = null;
+    }
+    if (replayPlayRetryTimerRef.current) {
+      clearTimeout(replayPlayRetryTimerRef.current);
+      replayPlayRetryTimerRef.current = null;
+    }
+    if (micSettleTimerRef.current) {
+      clearTimeout(micSettleTimerRef.current);
+      micSettleTimerRef.current = null;
     }
 
     setReplaysCount(prev => prev + 1);
@@ -1125,6 +1295,7 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
     setTimeout(() => {
       focusWordOrTextInput();
     }, 60);
+    clearCompletionHold();
     setShowCheckmark(false);
     setIsReinforcementReplay(false);
     isReinforcementReplayRef.current = false;
@@ -1133,7 +1304,7 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
     // DO NOT CLEAR wordInputs, activeWordIndex, revealedWordIndices or userInput!
 
     const targetStartTime = Math.max(0, activeSegment.startTime + subtitleOffset);
-    const targetEndTime = activeSegment.endTime + subtitleOffset;
+    const targetEndTime = getEffectiveCueEndTime(activeSegmentIndex);
 
     isReplayingCueRef.current = true;
     replayStartTimeRef.current = targetStartTime;
@@ -1141,27 +1312,15 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
     replayStartedAtRef.current = Date.now();
     isSeekingToReplayStartRef.current = true;
 
-    if (isYouTube) {
-      if (ytPlayerRef.current && isYtReadyRef.current) {
-        ytPlayerRef.current.setPlaybackRate?.(speed);
-        ytPlayerRef.current.seekTo(targetStartTime, true);
-        ytPlayerRef.current.playVideo();
-        setIsPlaying(true);
-      }
-      setCurrentTime(targetStartTime);
-      return;
-    }
-
-    const video = videoRef.current;
-    if (!video) return;
-
-    video.playbackRate = speed;
-    video.currentTime = targetStartTime;
+    startPlaybackAt({
+      targetTime: targetStartTime,
+      speed,
+      shouldSeek: true,
+      shouldContinue: () => isReplayingCueRef.current,
+    });
+    currentTimeRef.current = targetStartTime;
     setCurrentTime(targetStartTime);
-    video.play().then(() => {
-      if (!video.paused) setIsPlaying(true);
-    }).catch(console.warn);
-  }, [activeSegment, subtitleOffset, isYouTube]);
+  }, [activeSegment, activeSegmentIndex, subtitleOffset, startPlaybackAt, getEffectiveCueEndTime, releaseVoiceMicrophone]);
 
   // Keep video time in sync if activeSegmentIndex changes externally
   const prevIndexRef = useRef(activeSegmentIndex);
@@ -1174,9 +1333,9 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
       setRevealedWordIndices(new Set());
       setCurrentDiff(null);
       setHintsRevealed(0);
-      setVoiceState('idle');
       setVoiceErrorMessage(null);
-      speechSessionRef.current?.abort();
+      voiceCompletionTriggeredRef.current = false;
+      releaseVoiceMicrophone();
       if (playerMode === 'practice') {
         setShowPracticeOverlay(true);
         setTimeout(() => focusWordOrTextInput(), 60);
@@ -1212,8 +1371,8 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
   // Phrase-based rewind: jump backward to previous subtitle phrase or 5 sec back
   const handleSeekPrevCue = useCallback(() => {
     const curTime = isYouTube 
-      ? (ytPlayerRef.current?.getCurrentTime?.() ?? currentTime)
-      : (videoRef.current?.currentTime ?? currentTime);
+      ? (ytPlayerRef.current?.getCurrentTime?.() ?? currentTimeRef.current)
+      : (videoRef.current?.currentTime ?? currentTimeRef.current);
 
     if (segments.length > 0) {
       const currentIdx = segments.findIndex(
@@ -1263,16 +1422,17 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
     } else if (videoRef.current) {
       videoRef.current.currentTime = target;
     }
+    currentTimeRef.current = target;
     setCurrentTime(target);
     setSyncFeedbackBadge('-5 сек');
     setTimeout(() => setSyncFeedbackBadge(null), 1000);
-  }, [segments, subtitleOffset, playCue, isYouTube, currentTime]);
+  }, [segments, subtitleOffset, playCue, isYouTube]);
 
   // Phrase-based forward: jump forward to next subtitle phrase or 5 sec forward
   const handleSeekNextCue = useCallback(() => {
     const curTime = isYouTube 
-      ? (ytPlayerRef.current?.getCurrentTime?.() ?? currentTime)
-      : (videoRef.current?.currentTime ?? currentTime);
+      ? (ytPlayerRef.current?.getCurrentTime?.() ?? currentTimeRef.current)
+      : (videoRef.current?.currentTime ?? currentTimeRef.current);
 
     if (segments.length > 0) {
       const nextIdx = segments.findIndex(s => (s.startTime + subtitleOffset) > (curTime + 0.2));
@@ -1291,10 +1451,11 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
     } else if (videoRef.current) {
       videoRef.current.currentTime = target;
     }
+    currentTimeRef.current = target;
     setCurrentTime(target);
     setSyncFeedbackBadge('+5 сек');
     setTimeout(() => setSyncFeedbackBadge(null), 1000);
-  }, [segments, subtitleOffset, playCue, duration, isYouTube, currentTime]);
+  }, [segments, subtitleOffset, playCue, duration, isYouTube]);
 
   // Toggle Russian subtitles on demand (T key)
   const handleTranslateCurrentCue = useCallback(() => {
@@ -1575,7 +1736,12 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
                   } catch {}
                 }
               } else if (event.data === 2) { // PAUSED
-                setIsPlaying(false);
+                if (isReplayingCueRef.current && isSeekingToReplayStartRef.current) {
+                  event.target.playVideo?.();
+                  setIsPlaying(true);
+                } else {
+                  setIsPlaying(false);
+                }
               } else if (event.data === 0) { // ENDED
                 setIsPlaying(false);
               }
@@ -1799,10 +1965,15 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
       }
 
       if (isPlayingNow) {
-        setCurrentTime(time);
+        currentTimeRef.current = time;
+        const nowMs = performance.now();
+        if (nowMs - lastUiTimeUpdateRef.current >= 80) {
+          lastUiTimeUpdateRef.current = nowMs;
+          setCurrentTime(time);
+        }
 
         if (activeSegment) {
-          const effectiveEndTime = activeSegment.endTime + subtitleOffset;
+          const effectiveEndTime = getEffectiveCueEndTime(activeSegmentIndex);
           const cueStartTime = activeSegment.startTime + subtitleOffset;
           const minPlayDuration = Math.min(0.2, Math.max(0.05, (activeSegment.endTime - activeSegment.startTime) * 0.4));
 
@@ -1846,26 +2017,18 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
                 setShowPracticeOverlay(false);
 
                 if (activeSegmentIndex < segments.length - 1) {
-                  // Advance logically to next segment without seeking backward or forward
-                  onAdvanceNextSegment();
+                  const nextSeg = segments[activeSegmentIndex + 1];
+                  const nextStart = Math.max(0, nextSeg.startTime + subtitleOffset);
+                  const nextEnd = nextSeg.endTime + subtitleOffset;
+                  const needSeekToNext = time < (nextStart - 1.2) || time >= (nextEnd - 0.15);
 
-                  // Maintain continuous forward playback without interrupting the video stream
-                  if (isYouTube) {
-                    if (ytPlayerRef.current && isYtReadyRef.current) {
-                      ytPlayerRef.current.setPlaybackRate?.(playbackSpeed);
-                      ytPlayerRef.current.playVideo();
-                      setIsPlaying(true);
-                    }
-                  } else {
-                    const video = videoRef.current;
-                    if (video) {
-                      video.playbackRate = playbackSpeed;
-                      if (video.paused) {
-                        video.play().catch(console.warn);
-                      }
-                      setIsPlaying(true);
-                    }
-                  }
+                  // Advance to next segment and ensure it autoplays cleanly until its end
+                  onAdvanceNextSegment();
+                  startPlaybackAt({
+                    targetTime: nextStart,
+                    speed: playbackSpeed,
+                    shouldSeek: needSeekToNext,
+                  });
                 } else {
                   pauseAtCueEnd(effectiveEndTime);
                   setShowPracticeOverlay(true);
@@ -1980,19 +2143,23 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
     subtitleOffset,
     onAdvanceNextSegment, 
     onSelectSegment,
-    playCue,
     playbackSpeed,
     pauseAtCueEnd,
     isCurrentSegmentCompleted,
     skipCompletedOnRewind,
     isYouTube,
-    focusWordOrTextInput
+    focusWordOrTextInput,
+    startPlaybackAt,
+    getEffectiveCueEndTime
   ]);
 
-  // Time update handler for video element to keep UI progress in sync
+  // Time update handler for video element to keep UI progress in sync when paused/seeked
   const handleVideoTimeUpdate = (e: React.SyntheticEvent<HTMLVideoElement>) => {
     const curTime = e.currentTarget.currentTime;
-    setCurrentTime(curTime);
+    currentTimeRef.current = curTime;
+    if (e.currentTarget.paused) {
+      setCurrentTime(curTime);
+    }
   };
 
   // Timeline Scrubber Calculations
@@ -2049,6 +2216,7 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
   const handleSeekToChapterTime = useCallback((rawSeconds: number, chapterTitle?: string) => {
     const targetTime = Math.max(0, duration > 0 ? Math.min(rawSeconds, duration) : rawSeconds);
 
+    clearCompletionHold();
     setShowCheckmark(false);
     setIsReinforcementReplay(false);
     isReinforcementReplayRef.current = false;
@@ -2094,6 +2262,8 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
   // CHECK TRANSCRIPTION & SHOW COMPARISON RESULT
   const handleCheckTranscription = useCallback((overrideText?: string, forceReplay = false) => {
     if (!activeSegment) return;
+    if (isCompletionHoldRef.current || isReinforcementReplayRef.current) return;
+
     const textToCheck = overrideText ?? ((difficulty === 'easy' || difficulty === 'medium') ? getAssembledSentence() : userInput);
     if (!textToCheck.trim()) return;
 
@@ -2109,69 +2279,104 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
     setCurrentDiff(evalResult);
     onSaveEvaluation(evalResult);
 
-    if (evalResult.isFullyCorrect) {
-      setShowCheckmark(true);
-      
-      // When all words are correct, turn on replay to reinforce hearing
-      if (replayAfterCorrect || forceReplay) {
+    const launchReplayOrAdvance = (seg: DictationSegment, segIndex: number) => {
+      if (replayAfterCorrect || forceReplay || difficulty === 'normal') {
         if (autoAdvanceTimerRef.current) {
           clearTimeout(autoAdvanceTimerRef.current);
           autoAdvanceTimerRef.current = null;
         }
 
+        setShowCheckmark(true);
         setIsReinforcementReplay(true);
         isReinforcementReplayRef.current = true;
         isReplayingCueRef.current = true;
         hasAdvancedCurrentSegmentRef.current = false;
         isTransitioningRef.current = false;
 
-        const startTarget = Math.max(0, activeSegment.startTime + subtitleOffset);
-        const targetEndTime = activeSegment.endTime + subtitleOffset;
+        const startTarget = Math.max(0, seg.startTime + subtitleOffset);
+        const targetEndTime = getEffectiveCueEndTime(segIndex);
 
         replayStartTimeRef.current = startTarget;
         replayEndTimeRef.current = targetEndTime;
         replayStartedAtRef.current = Date.now();
         isSeekingToReplayStartRef.current = true;
 
-        if (isYouTube) {
-          ytPlayerRef.current?.seekTo(startTarget, true);
-          ytPlayerRef.current?.playVideo();
-          setIsPlaying(true);
-        } else {
-          const video = videoRef.current;
-          if (video) {
-            video.currentTime = startTarget;
-            video.play().then(() => {
-              if (!video.paused) setIsPlaying(true);
-            }).catch(console.warn);
-          }
-        }
+        startPlaybackAt({
+          targetTime: startTarget,
+          speed: playbackSpeed,
+          shouldSeek: true,
+          shouldContinue: () => isReplayingCueRef.current,
+        });
       } else {
-        // Without replay: show celebration badge briefly, then auto-advance to next phrase for dictation
         setIsReinforcementReplay(false);
         isReinforcementReplayRef.current = false;
         isReplayingCueRef.current = false;
+        setShowCheckmark(false);
 
-        if (autoAdvanceTimerRef.current) {
-          clearTimeout(autoAdvanceTimerRef.current);
+        if (hasAdvancedCurrentSegmentRef.current) return;
+        hasAdvancedCurrentSegmentRef.current = true;
+        isTransitioningRef.current = true;
+
+        onAdvanceNextSegment();
+
+        if (segIndex < segments.length - 1) {
+          playCue(segIndex + 1, playbackSpeed, true);
+        } else {
+          setShowPracticeOverlay(true);
+          focusWordOrTextInput();
         }
-        autoAdvanceTimerRef.current = setTimeout(() => {
-          autoAdvanceTimerRef.current = null;
-          setShowCheckmark(false);
-          if (hasAdvancedCurrentSegmentRef.current) return;
-          hasAdvancedCurrentSegmentRef.current = true;
-          isTransitioningRef.current = true;
-
-          onAdvanceNextSegment();
-
-          if (activeSegmentIndex < segments.length - 1) {
-            playCue(activeSegmentIndex + 1, playbackSpeed, true);
-          } else {
-            setShowPracticeOverlay(true);
-            focusWordOrTextInput();
-          }
-        }, 800);
       }
+    };
+
+    if (evalResult.isFullyCorrect) {
+      voiceCompletionTriggeredRef.current = true;
+      releaseVoiceMicrophone();
+
+      // Lock all editable words cleanly into their green display state
+      if (difficulty === 'easy' || difficulty === 'medium') {
+        const solvedInputs: Record<number, string> = {};
+        parsedWordsRef.current.forEach((pw) => {
+          if (!pw.isPunctuation && !pw.isSoundAnnotation) {
+            solvedInputs[pw.index] = pw.displayClean;
+          }
+        });
+        setWordInputs(solvedInputs);
+        wordInputsRef.current = solvedInputs;
+      }
+
+      if (typeof document !== 'undefined' && document.activeElement instanceof HTMLElement) {
+        if (
+          document.activeElement.getAttribute('data-word-input') === 'true' ||
+          document.activeElement.id === 'normal-dictation-input'
+        ) {
+          document.activeElement.blur();
+        }
+      }
+
+      // Hold for 0.4s (400ms) showing all words green + "Всё ок" badge, then start repeat
+      if (completionHoldTimerRef.current) {
+        clearTimeout(completionHoldTimerRef.current);
+      }
+      isCompletionHoldRef.current = true;
+      setIsCompletionHold(true);
+
+      const capturedSeg = activeSegment;
+      const capturedIdx = activeSegmentIndex;
+      completionHoldTimerRef.current = setTimeout(() => {
+        completionHoldTimerRef.current = null;
+        isCompletionHoldRef.current = false;
+        setIsCompletionHold(false);
+        launchReplayOrAdvance(capturedSeg, capturedIdx);
+      }, 400);
+      return;
+    }
+
+    // Normal mode when user pressed "Готово" / Enter with an incorrect answer:
+    // Immediately replay showing user's wrong answer above the green correct subtitle
+    if (difficulty === 'normal') {
+      voiceCompletionTriggeredRef.current = true;
+      releaseVoiceMicrophone();
+      launchReplayOrAdvance(activeSegment, activeSegmentIndex);
     }
   }, [
     activeSegment, 
@@ -2191,12 +2396,16 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
     playCue,
     playbackSpeed,
     focusWordOrTextInput,
-    isYouTube
+    isYouTube,
+    startPlaybackAt,
+    getEffectiveCueEndTime,
+    releaseVoiceMicrophone,
   ]);
 
   // Check if ALL words in the current phrase are correct/green (from voice, typing, hints or all together!)
   const checkAndTriggerCompletion = useCallback((inputsToCheck?: Record<number, string>) => {
     if (!activeSegment || parsedWords.length === 0) return false;
+    if (isReinforcementReplayRef.current || isCompletionHoldRef.current || voiceCompletionTriggeredRef.current) return true;
     if (evaluations[activeSegment.id]?.isFullyCorrect) return true;
 
     const currentInputs = inputsToCheck ?? wordInputsRef.current;
@@ -2207,6 +2416,7 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
     const allGreen = editableWords.every(pw => isWordCorrect(pw.index, currentInputs));
 
     if (allGreen) {
+      voiceCompletionTriggeredRef.current = true;
       const assembledText = getAssembledSentence(currentInputs) || activeSegment.text;
       handleCheckTranscription(assembledText, true);
       return true;
@@ -2214,65 +2424,111 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
     return false;
   }, [activeSegment, parsedWords, evaluations, isWordCorrect, getAssembledSentence, handleCheckTranscription]);
 
-  // Voice Mode: Immediately populate existing subtitle boxes without artificial delay
+  // Helper to combine previous Normal-mode text with newly spoken speech without duplicating prefix
+  const combineNormalVoiceText = useCallback((baseText: string, spokenText: string): string => {
+    const base = baseText.trim();
+    const spoken = spokenText.trim();
+    if (!base) return spoken;
+    if (!spoken) return base;
+    const normBase = base.toLowerCase().replace(/[^\w\u0400-\u04FF\s']/g, '').trim();
+    const normSpoken = spoken.toLowerCase().replace(/[^\w\u0400-\u04FF\s']/g, '').trim();
+    const baseFirstWords = normBase.split(/\s+/).slice(0, 2).join(' ');
+    // If user restarted speaking from the beginning of the phrase, replace instead of duplicating
+    if (normSpoken.startsWith(normBase) || (baseFirstWords.length >= 2 && normSpoken.startsWith(baseFirstWords))) {
+      return spoken;
+    }
+    return `${base} ${spoken}`;
+  }, []);
+
+  // Voice Mode: Finalize partial or full voice utterance cleanly across Easy, Medium, and Normal modes
   const applyVoiceResultImmediately = useCallback((
     alignedWords: AlignedWordResult[],
-    fullAssembledText: string
+    rawSpokenText: string
   ) => {
     setVoiceState('idle');
+    if (isReinforcementReplayRef.current || isCompletionHoldRef.current || voiceCompletionTriggeredRef.current) return;
 
     if (difficulty === 'easy' || difficulty === 'medium') {
-      const currentInputs = { ...wordInputsRef.current };
-      let lastFilledIndex = -1;
-      alignedWords.forEach((wordResult) => {
-        const pw = parsedWordsRef.current[wordResult.index];
-        if (pw && !pw.isSoundAnnotation && !pw.isPunctuation) {
-          if (wordResult.wordToFill) {
-            currentInputs[wordResult.index] = wordResult.wordToFill;
-            lastFilledIndex = wordResult.index;
-          }
+      // Preserve locked green words from previous attempts AND keep newly spoken words visible
+      const nextInputs: Record<number, string> = {};
+      parsedWordsRef.current.forEach((pw) => {
+        if (pw.isSoundAnnotation || pw.isPunctuation) return;
+        if (isWordCorrect(pw.index, voiceBaseInputsRef.current)) {
+          nextInputs[pw.index] = pw.displayClean;
         }
       });
 
-      setWordInputs(currentInputs);
-      wordInputsRef.current = currentInputs;
-      
-      // If all words are green (whether from voice alone or voice + typing), turn on replay immediately!
-      if (checkAndTriggerCompletion(currentInputs)) {
+      alignedWords.forEach((wordResult) => {
+        const pw = parsedWordsRef.current[wordResult.index];
+        if (!pw || pw.isSoundAnnotation || pw.isPunctuation) return;
+        if (nextInputs[wordResult.index]) return; // already locked green
+        if (wordResult.wordToFill) {
+          nextInputs[wordResult.index] = wordResult.wordToFill;
+        }
+      });
+
+      setWordInputs(nextInputs);
+      wordInputsRef.current = nextInputs;
+
+      // If all words are now green, show 0.4s green completion state and replay!
+      if (checkAndTriggerCompletion(nextInputs)) {
         return;
       }
 
-      // In voice mode: if there are subsequent unfilled squares, advance activeWordIndex so user is ready
-      if (practiceInputMethodRef.current === 'voice') {
-        const nextUnfilled = parsedWordsRef.current.findIndex((pw, idx) => {
-          if (pw.isSoundAnnotation || pw.isPunctuation) return false;
-          if (idx <= lastFilledIndex) return false;
-          return !(currentInputs[pw.index]?.trim());
-        });
-        if (nextUnfilled !== -1) {
-          setActiveWordIndex(nextUnfilled);
-        } else {
-          setActiveWordIndex(-1);
-        }
-      } else {
-        setActiveWordIndex(-1);
+      // Partial progress: move active slot to first remaining unsolved blank
+      const nextUnfilled = parsedWordsRef.current.findIndex(
+        (pw) => !pw.isSoundAnnotation && !pw.isPunctuation && !isWordCorrect(pw.index, nextInputs)
+      );
+      if (nextUnfilled !== -1) {
+        setActiveWordIndex(nextUnfilled);
+        activeWordIndexRef.current = nextUnfilled;
       }
-
-      if (typeof document !== 'undefined' && document.activeElement instanceof HTMLElement) {
-        document.activeElement.blur();
-      }
-      const assembled = getAssembledSentence(currentInputs);
-      handleCheckTranscription(assembled);
     } else {
-      // Normal difficulty mode: single input pill
-      setUserInput(fullAssembledText);
-      handleCheckTranscription(fullAssembledText);
+      // Normal difficulty mode: merge spoken text into input box
+      const combined = combineNormalVoiceText(voiceBaseTextRef.current, rawSpokenText);
+      setUserInput(combined);
+      userInputRef.current = combined;
+
+      // Auto-complete immediately ONLY if 100% correct; otherwise leave in input box so user can Repeat & continue or press Готово
+      if (activeSegment && combined.trim()) {
+        const check = evaluateTranscription(
+          activeSegment.text,
+          combined,
+          activeSegment.id,
+          settings,
+          replaysCount,
+          0
+        );
+        if (check.isFullyCorrect) {
+          handleCheckTranscription(combined, true);
+        }
+      }
     }
-  }, [difficulty, getAssembledSentence, handleCheckTranscription, checkAndTriggerCompletion]);
+  }, [difficulty, isWordCorrect, checkAndTriggerCompletion, combineNormalVoiceText, activeSegment, settings, replaysCount, handleCheckTranscription]);
 
   // Start local speech recognition session via Web Speech API
-  const handleStartVoiceInput = useCallback(async (mode: 'auto' | 'full' | 'remainder' = 'auto') => {
+  const handleStartVoiceInput = useCallback((mode: 'auto' | 'full' | 'remainder' = 'auto') => {
     if (!activeSegment) return;
+    clearCompletionHold();
+    if (micSettleTimerRef.current) {
+      clearTimeout(micSettleTimerRef.current);
+      micSettleTimerRef.current = null;
+    }
+    if (replayPlayRetryTimerRef.current) {
+      clearTimeout(replayPlayRetryTimerRef.current);
+      replayPlayRetryTimerRef.current = null;
+    }
+    isReplayingCueRef.current = false;
+    isReinforcementReplayRef.current = false;
+    setIsReinforcementReplay(false);
+    setShowCheckmark(false);
+
+    if (typeof document !== 'undefined' && document.activeElement instanceof HTMLElement) {
+      if (document.activeElement.getAttribute('data-word-input') === 'true') {
+        document.activeElement.blur();
+      }
+    }
+
     if (isYouTube) {
       ytPlayerRef.current?.pauseVideo();
       setIsPlaying(false);
@@ -2283,18 +2539,41 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
     setShowPracticeOverlay(true);
     setVoiceErrorMessage(null);
     setInterimVoiceText('');
+    voiceCompletionTriggeredRef.current = false;
 
     setVoiceTargetMode(mode);
     voiceTargetModeRef.current = mode;
 
     if (mode === 'full') {
       setWordInputs({});
+      wordInputsRef.current = {};
       setUserInput('');
+      userInputRef.current = '';
       setActiveWordIndex(0);
       setRevealedWordIndices(new Set());
       voiceBaseInputsRef.current = {};
+      voiceBaseTextRef.current = '';
     } else {
-      voiceBaseInputsRef.current = { ...wordInputsRef.current };
+      // Keep only already-correct green slots as the locked base; wipe any stale partial typo noise
+      const cleanBase: Record<number, string> = {};
+      parsedWordsRef.current.forEach((pw) => {
+        if (!pw.isSoundAnnotation && !pw.isPunctuation && isWordCorrect(pw.index, wordInputsRef.current)) {
+          cleanBase[pw.index] = pw.displayClean;
+        }
+      });
+      voiceBaseInputsRef.current = cleanBase;
+      wordInputsRef.current = cleanBase;
+      setWordInputs(cleanBase);
+      voiceBaseTextRef.current = userInputRef.current;
+
+      // Ensure activeWordIndex points to the first unsolved blank so remainder alignment lands cleanly
+      const firstUnsolved = parsedWordsRef.current.findIndex(
+        (pw) => !pw.isSoundAnnotation && !pw.isPunctuation && !cleanBase[pw.index]
+      );
+      if (firstUnsolved !== -1) {
+        setActiveWordIndex(firstUnsolved);
+        activeWordIndexRef.current = firstUnsolved;
+      }
     }
 
     if (!isSpeechRecognitionSupported()) {
@@ -2303,24 +2582,69 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
       return;
     }
 
-    // Determine recognition language: user-selected or auto-detected from subtitle text
     const activeLang = isLanguageUserOverriddenRef.current
       ? voiceLanguage
       : detectLanguageFromText(activeSegment.text);
     setVoiceLanguage(activeLang);
-
-    // Proactively request browser microphone permission prompt if needed
-    try {
-      if (typeof navigator !== 'undefined' && Boolean(navigator.mediaDevices?.getUserMedia)) {
-        await requestMicrophonePermission();
-      }
-    } catch {}
 
     if (!speechSessionRef.current) {
       speechSessionRef.current = new BrowserSpeechSession(activeLang);
     } else {
       speechSessionRef.current.setLanguage(activeLang);
     }
+
+    const applyInterimToUI = (interimText: string) => {
+      if (!interimText.trim() || voiceCompletionTriggeredRef.current || isCompletionHoldRef.current || isReinforcementReplayRef.current) return;
+
+      if (difficulty === 'normal') {
+        const combined = combineNormalVoiceText(voiceBaseTextRef.current, interimText);
+        setUserInput(combined);
+        userInputRef.current = combined;
+
+        const check = evaluateTranscription(
+          activeSegment.text,
+          combined,
+          activeSegment.id,
+          settings,
+          replaysCount,
+          0
+        );
+        if (check.isFullyCorrect) {
+          releaseVoiceMicrophone();
+          handleCheckTranscription(combined, true);
+        }
+        return;
+      }
+
+      const liveAlignment = alignTranscriptWithExpected(
+        interimText,
+        parsedWordsRef.current,
+        voiceBaseInputsRef.current,
+        activeWordIndexRef.current,
+        voiceTargetModeRef.current
+      );
+
+      // Draw every recognized word progressively in real time as the user speaks, skipping already-green words
+      const liveInputs: Record<number, string> = { ...voiceBaseInputsRef.current };
+      liveAlignment.alignedWords.forEach((w) => {
+        const pw = parsedWordsRef.current[w.index];
+        if (!pw || pw.isSoundAnnotation || pw.isPunctuation) return;
+        if (liveInputs[w.index]) return; // already locked green from prior attempt
+        if (w.wordToFill) {
+          liveInputs[w.index] = w.wordToFill;
+        }
+      });
+
+      setWordInputs(liveInputs);
+      wordInputsRef.current = liveInputs;
+
+      // Instant auto-completion: as soon as every blank turns green, release mic, show 0.4s green hold, then replay!
+      const editableWords = parsedWordsRef.current.filter(pw => !pw.isPunctuation && !pw.isSoundAnnotation);
+      if (editableWords.length > 0 && editableWords.every(pw => isWordCorrect(pw.index, liveInputs))) {
+        releaseVoiceMicrophone();
+        checkAndTriggerCompletion(liveInputs);
+      }
+    };
 
     const session = speechSessionRef.current;
     const started = session.start({
@@ -2330,41 +2654,18 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
         setInterimVoiceText('');
       },
       onInterim: (interimText) => {
-        setInterimVoiceText(interimText);
-        if (!interimText.trim()) return;
-
-        // Directly stream recognized words live into the squares as user speaks!
-        const liveAlignment = alignTranscriptWithExpected(
-          interimText,
-          parsedWordsRef.current,
-          voiceBaseInputsRef.current,
-          activeWordIndexRef.current,
-          voiceTargetModeRef.current
-        );
-
-        if (difficulty === 'normal') {
-          setUserInput(liveAlignment.fullAssembledText || interimText);
-        } else {
-          const liveInputs = { ...voiceBaseInputsRef.current };
-          liveAlignment.alignedWords.forEach((w) => {
-            const pw = parsedWordsRef.current[w.index];
-            if (pw && !pw.isSoundAnnotation && !pw.isPunctuation && w.wordToFill) {
-              liveInputs[w.index] = w.wordToFill;
-            }
-          });
-          setWordInputs(liveInputs);
-        }
+        applyInterimToUI(interimText);
       },
       onResult: (result) => {
+        if (voiceCompletionTriggeredRef.current || isReinforcementReplayRef.current) return;
+        lastMicClosedAtRef.current = Date.now();
         setInterimVoiceText('');
         const rawTranscript = result.rawTranscript;
         if (!rawTranscript) {
-          setVoiceState('error');
-          setVoiceErrorMessage('Речь не распознана. Попробуйте сказать фразу ещё раз.');
+          setVoiceState('idle');
           return;
         }
 
-        // Use what the browser's speech recognition heard directly
         const bestAlignment = alignTranscriptWithExpected(
           rawTranscript,
           parsedWordsRef.current,
@@ -2373,10 +2674,14 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
           voiceTargetModeRef.current
         );
 
-        // Immediately apply into the squares with zero delay and evaluate
-        applyVoiceResultImmediately(bestAlignment.alignedWords, bestAlignment.fullAssembledText);
+        applyVoiceResultImmediately(bestAlignment.alignedWords, rawTranscript);
       },
       onError: (errMsg, isPermissionError) => {
+        lastMicClosedAtRef.current = Date.now();
+        if (interimThrottleTimerRef.current) {
+          clearTimeout(interimThrottleTimerRef.current);
+          interimThrottleTimerRef.current = null;
+        }
         setInterimVoiceText('');
         setVoiceState('error');
         if (isPermissionError) {
@@ -2386,8 +2691,13 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
         }
       },
       onEnd: () => {
+        lastMicClosedAtRef.current = Date.now();
+        if (interimThrottleTimerRef.current) {
+          clearTimeout(interimThrottleTimerRef.current);
+          interimThrottleTimerRef.current = null;
+        }
         setInterimVoiceText('');
-        setVoiceState(prev => (prev === 'listening' ? 'idle' : prev));
+        setVoiceState(prev => (prev === 'listening' || prev === 'processing' ? 'idle' : prev));
       },
     });
 
@@ -2395,14 +2705,19 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
       setVoiceState('error');
       setVoiceErrorMessage('Не удалось запустить микрофон. Проверьте разрешения в браузере.');
     }
-  }, [activeSegment, voiceLanguage, applyVoiceResultImmediately, difficulty]);
+  }, [activeSegment, isYouTube, voiceLanguage, applyVoiceResultImmediately, difficulty, isWordCorrect, combineNormalVoiceText, settings, replaysCount, releaseVoiceMicrophone, handleCheckTranscription, checkAndTriggerCompletion]);
 
   // Stop listening and process audio immediately
   const handleStopVoiceInput = useCallback(() => {
+    if (interimThrottleTimerRef.current) {
+      clearTimeout(interimThrottleTimerRef.current);
+      interimThrottleTimerRef.current = null;
+    }
     setInterimVoiceText('');
     if (speechSessionRef.current && speechSessionRef.current.active) {
-      setVoiceState('processing');
+      lastMicClosedAtRef.current = Date.now();
       speechSessionRef.current.stop();
+      setVoiceState('idle');
     } else {
       setVoiceState('idle');
     }
@@ -2513,8 +2828,6 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
   };
 
   const handleWordChange = (index: number, val: string) => {
-    if (practiceInputMethodRef.current === 'voice') return;
-
     // If user typed space, advance to next word
     if (val.includes(' ')) {
       const trimmed = val.replace(/\s+/g, '');
@@ -2725,9 +3038,7 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
     }
 
     setActiveWordIndex(index);
-    if (practiceInputMethodRef.current === 'type') {
-      focusWordInput(index, isSwitchingWord || forceSelectAll);
-    }
+    focusWordInput(index, isSwitchingWord || forceSelectAll);
   }, [parsedWords, wordInputs, activeSegment, evaluations, revealedWordIndices, isWordCorrect, focusWordInput, activeWordIndex]);
 
   // Floating Hint button reveals next unsolved word and advances cursor
@@ -2782,6 +3093,7 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
       return;
     }
     const prevIdx = curIdx - 1;
+    clearCompletionHold();
     setShowCheckmark(false);
     setIsReinforcementReplay(false);
     isReinforcementReplayRef.current = false;
@@ -2798,6 +3110,7 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
 
   // Skip / Continue to next subtitle cue
   const handleSkipOrContinue = useCallback(() => {
+    clearCompletionHold();
     setShowCheckmark(false);
     setIsReinforcementReplay(false);
     isReinforcementReplayRef.current = false;
@@ -3407,25 +3720,18 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
           </div>
         )}
 
-        {/* Celebratory Checkmark (when correct) */}
-        {showCheckmark && (
-          <div className="absolute top-6 left-1/2 -translate-x-1/2 pointer-events-none z-30 animate-in fade-in slide-in-from-top-3 duration-300">
-            <div className="flex items-center gap-2.5 px-5 py-2.5 rounded-full bg-emerald-950/90 backdrop-blur-md border border-emerald-400/50 text-emerald-300 shadow-2xl">
-              <CheckCircle2 className="w-5 h-5 text-emerald-400 shrink-0" />
-              <span className="text-sm font-semibold tracking-wide">
-                {isReinforcementReplay ? 'Отлично! Закрепление на слух...' : 'Отлично!'}
-              </span>
-            </div>
-          </div>
-        )}
-
-        {/* Subtitles Overlay (Live Dual/Single Subtitles or Reinforcement Replay) */}
+        {/* Subtitles Overlay (Live Dual/Single Subtitles or Reinforcement Replay — frameless translucent, zero GPU backdrop-blur stutter) */}
         {((isReinforcementReplay || showCheckmark) && activeSegment) ? (
           <div className="absolute bottom-24 sm:bottom-28 left-4 right-4 flex justify-center pointer-events-none z-20">
-            <div className={`bg-black/85 backdrop-blur-md text-emerald-300 font-medium text-center shadow-2xl border border-emerald-400/50 max-w-3xl leading-relaxed rounded-2xl flex flex-col gap-1.5 ${SUBTITLE_SIZE_CLASSES[subtitleSize]}`}>
-              <div className="drop-shadow-sm">{activeSegment.text}</div>
+            <div className={`bg-black/55 font-medium text-center shadow-[0_4px_24px_rgba(0,0,0,0.45)] max-w-3xl leading-relaxed rounded-xl flex flex-col gap-1.5 ${SUBTITLE_SIZE_CLASSES[subtitleSize]}`}>
+              {difficulty === 'normal' && currentDiff && !currentDiff.isFullyCorrect && currentDiff.userRawInput && (
+                <div className="text-rose-300/95 line-through decoration-rose-400/70 font-normal drop-shadow-[0_1px_4px_rgba(0,0,0,0.85)]">
+                  {currentDiff.userRawInput}
+                </div>
+              )}
+              <div className="text-emerald-300 drop-shadow-[0_1px_4px_rgba(0,0,0,0.85)]">{activeSegment.text}</div>
               {showRuSubtitles && currentRussianCueText && (
-                <div className="text-amber-300 font-medium drop-shadow-sm">
+                <div className="text-amber-300 font-medium drop-shadow-[0_1px_4px_rgba(0,0,0,0.85)]">
                   {currentRussianCueText}
                 </div>
               )}
@@ -3433,14 +3739,14 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
           </div>
         ) : (!showPracticeOverlay && (currentSpokenSubtitle || (showRuSubtitles && currentRussianCueText))) ? (
           <div className="absolute bottom-24 sm:bottom-28 left-4 right-4 flex justify-center pointer-events-none z-20">
-            <div className={`bg-black/85 backdrop-blur-md text-center shadow-2xl border ${evaluations[currentSpokenSubtitle?.id || '']?.isFullyCorrect ? 'border-emerald-400/40' : 'border-white/20'} max-w-3xl leading-relaxed rounded-2xl flex flex-col gap-1.5 ${SUBTITLE_SIZE_CLASSES[subtitleSize]}`}>
+            <div className={`bg-black/55 text-center shadow-[0_4px_24px_rgba(0,0,0,0.45)] max-w-3xl leading-relaxed rounded-xl flex flex-col gap-1.5 ${SUBTITLE_SIZE_CLASSES[subtitleSize]}`}>
               {currentSpokenSubtitle && (
-                <div className={`font-medium drop-shadow-sm ${evaluations[currentSpokenSubtitle.id]?.isFullyCorrect ? 'text-emerald-300' : 'text-white'}`}>
+                <div className={`font-medium drop-shadow-[0_1px_4px_rgba(0,0,0,0.85)] ${evaluations[currentSpokenSubtitle.id]?.isFullyCorrect ? 'text-emerald-300' : 'text-white'}`}>
                   {currentSpokenSubtitle.text}
                 </div>
               )}
               {showRuSubtitles && currentRussianCueText && (
-                <div className="text-amber-300 font-medium drop-shadow-sm">
+                <div className="text-amber-300 font-medium drop-shadow-[0_1px_4px_rgba(0,0,0,0.85)]">
                   {currentRussianCueText}
                 </div>
               )}
@@ -3468,12 +3774,22 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
 
               {/* Central Sentence Area with Left & Right Circular Ghost Navigation */}
               <div className="relative flex items-center justify-between w-full max-w-5xl sm:max-w-6xl px-1 sm:px-3">
+                {/* 0.4s Green Completion Pill ("Всё ок") — positioned absolutely so zero layout shift occurs */}
+                {isCompletionHold && (
+                  <div className="absolute -top-11 left-1/2 -translate-x-1/2 z-40 pointer-events-none">
+                    <div className="px-3.5 py-1 rounded-full bg-emerald-950/90 border border-emerald-400/50 text-emerald-300 text-xs sm:text-sm font-semibold shadow-[0_4px_20px_rgba(16,185,129,0.3)] flex items-center gap-1.5 whitespace-nowrap">
+                      <Check className="w-3.5 h-3.5 text-emerald-400 stroke-[2.75]" />
+                      <span>Всё ок</span>
+                    </div>
+                  </div>
+                )}
+
                 {/* Left Ghost Navigation (Назад) */}
                 <div className="flex flex-col items-center gap-1.5 shrink-0 select-none">
                   <button
                     onClick={handleGoToPreviousCue}
                     disabled={activeSegmentIndex <= 0}
-                    className="w-11 h-11 sm:w-12 sm:h-12 rounded-full bg-white/[0.06] hover:bg-white/[0.14] active:scale-95 text-white/70 hover:text-white disabled:opacity-0 disabled:pointer-events-none transition-all flex items-center justify-center border border-white/[0.08] backdrop-blur-md cursor-pointer shadow-lg group"
+                    className="w-11 h-11 sm:w-12 sm:h-12 rounded-full bg-black/45 hover:bg-white/[0.14] active:scale-95 text-white/70 hover:text-white disabled:opacity-0 disabled:pointer-events-none transition-colors flex items-center justify-center border border-white/[0.08] cursor-pointer shadow-lg group"
                     title="Предыдущая фраза (A / ←)"
                   >
                     <ChevronLeft className="w-5 h-5 group-hover:-translate-x-0.5 transition-transform" />
@@ -3484,15 +3800,10 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
                   </div>
                 </div>
 
-                {/* Central Sentence Area (Frameless feathered optical blur + soft diffused shadow) */}
-                <div className="relative flex-1 mx-2 sm:mx-4 px-4 sm:px-10 py-3.5 sm:py-5 flex flex-wrap items-baseline justify-center gap-x-4 sm:gap-x-6 gap-y-3 sm:gap-y-4 max-w-4xl sm:max-w-5xl leading-relaxed text-center select-none">
-                  {/* Feathered optical blur with NO visible frame edges */}
+                {/* Central Sentence Area (Frameless feathered radial vignette — zero GPU backdrop-blur stutter) */}
+                <div className="relative flex-1 mx-2 sm:mx-4 px-4 sm:px-10 py-3.5 sm:py-5 flex flex-wrap items-baseline justify-center gap-x-3 sm:gap-x-5 gap-y-3 sm:gap-y-4 max-w-4xl sm:max-w-5xl leading-relaxed text-center select-none">
                   <div 
-                    className="absolute -inset-x-8 -inset-y-3 sm:-inset-x-12 sm:-inset-y-4 -z-10 pointer-events-none bg-black/30 backdrop-blur-md [mask-image:radial-gradient(ellipse_at_center,black_45%,transparent_90%)] [-webkit-mask-image:radial-gradient(ellipse_at_center,black_45%,transparent_90%)]" 
-                  />
-                  {/* Soft ambient diffused shadow for cinematic readability */}
-                  <div 
-                    className="absolute -inset-x-10 -inset-y-4 sm:-inset-x-14 sm:-inset-y-6 -z-20 pointer-events-none bg-[radial-gradient(ellipse_at_center,rgba(0,0,0,0.55)_0%,rgba(0,0,0,0.2)_55%,transparent_85%)] blur-xl" 
+                    className="absolute -inset-x-10 -inset-y-5 sm:-inset-x-14 sm:-inset-y-6 -z-10 pointer-events-none bg-[radial-gradient(ellipse_at_center,rgba(0,0,0,0.72)_0%,rgba(0,0,0,0.44)_54%,transparent_88%)]" 
                   />
 
                   {parsedWords.map((pw) => {
@@ -3508,11 +3819,14 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
                       );
                     }
 
-                    const isCorrect = isWordCorrect(pw.index);
+                    const isCorrect = isCompletionHold || isWordCorrect(pw.index);
                     const isActive = pw.index === activeWordIndex;
+                    const showActiveHighlight = isActive && !isCorrect && voiceState !== 'listening' && !isCompletionHold;
                     const isRevealed = revealedWordIndices.has(pw.index);
                     const rawVal = wordInputs[pw.index];
-                    const currentVal = rawVal !== undefined 
+                    const currentVal = isCorrect
+                      ? pw.displayClean
+                      : rawVal !== undefined 
                       ? rawVal 
                       : (evaluations[activeSegment?.id || '']?.isFullyCorrect 
                           ? pw.displayClean 
@@ -3520,75 +3834,34 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
                               ? pw.displayClean 
                               : ''));
 
-                    // 1. Correct/Completed words: word itself turns green, NO tick next to it
-                    if (isCorrect) {
-                      return (
-                        <div
-                          key={pw.index}
-                          onClick={() => {
-                            if (!pw.isSoundAnnotation && !pw.isPunctuation) {
-                              handleWordClick(pw.index);
-                            }
-                          }}
-                          className="relative inline-flex items-baseline justify-center px-0.5 py-0.5 select-none cursor-pointer transition-colors"
-                          title="Правильно!"
-                        >
-                          {/* Hidden input for ref/focus preservation */}
-                          <input
-                            ref={el => { wordInputRefs.current[pw.index] = el; }}
-                            data-word-input="true"
-                            data-word-index={pw.index}
-                            type="text"
-                            readOnly
-                            tabIndex={-1}
-                            value={pw.displayClean ?? ''}
-                            className="sr-only"
-                          />
-
-                          <div className="flex items-baseline justify-center font-mono text-xl sm:text-3xl whitespace-nowrap">
-                            {pw.prefixPunct && (
-                              <span className="text-white/40 font-mono text-base sm:text-xl mr-0.5 select-none">{pw.prefixPunct}</span>
-                            )}
-                            {/* Word itself turns green - no tick next to it */}
-                            <span className="text-emerald-400 font-semibold font-mono text-xl sm:text-3xl tracking-wide select-none drop-shadow-[0_2px_10px_rgba(16,185,129,0.4)]">
-                              {pw.displayClean}
-                            </span>
-                            {pw.punct && (
-                              <span className="text-white/60 font-mono text-base sm:text-xl ml-0.5 select-none">{pw.punct}</span>
-                            )}
-                          </div>
-                        </div>
-                      );
-                    }
-
-                    // 2. Interactive/Pending words: pleasing letter spacing and clean dashes (seamless upright typography)
+                    // Unified fixed-geometry word slot across blank, typing, speaking, and green-correct states (0.0px jitter!)
                     return (
                       <div
                         key={pw.index}
                         onPointerDown={(e) => {
-                          if (pw.isSoundAnnotation || pw.isPunctuation) return;
+                          if (pw.isSoundAnnotation || pw.isPunctuation || isCompletionHold) return;
                           if ((e.target as HTMLElement).tagName !== 'INPUT') {
                             e.preventDefault();
                             handleWordClick(pw.index, true);
                           }
                         }}
                         onClick={() => {
-                          if (!pw.isSoundAnnotation && !pw.isPunctuation) {
+                          if (!pw.isSoundAnnotation && !pw.isPunctuation && !isCompletionHold) {
                             handleWordClick(pw.index);
                           }
                         }}
-                        className={`relative inline-flex items-baseline justify-center transition-all duration-150 select-none ${
+                        className={`relative inline-flex items-baseline justify-center transition-colors duration-150 select-none ${
                           pw.isSoundAnnotation
                             ? 'px-1 text-white/40 font-mono text-xs sm:text-sm cursor-default'
-                            : isActive
-                            ? 'px-2 py-0.5 rounded-xl border border-rose-500/85 bg-rose-500/10 shadow-[0_0_16px_rgba(244,63,94,0.35)] z-10'
-                            : 'px-1 py-0.5 rounded-md hover:bg-white/[0.04] cursor-pointer'
+                            : showActiveHighlight
+                            ? 'px-1.5 py-0.5 rounded-xl border border-rose-500/85 bg-rose-500/10 shadow-[0_0_16px_rgba(244,63,94,0.3)] z-10 cursor-pointer'
+                            : 'px-1.5 py-0.5 rounded-xl border border-transparent hover:bg-white/[0.04] cursor-pointer'
                         }`}
                         title={
                           pw.isSoundAnnotation
                             ? 'Звуковое обозначение (пропускается)'
-                            : practiceInputMethod === 'voice'
-                            ? 'Выбрать это слово для озвучивания'
+                            : isCorrect
+                            ? 'Правильно!'
                             : 'Нажмите, чтобы ввести слово'
                         }
                       >
@@ -3611,20 +3884,20 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
                                 data-word-input="true"
                                 data-word-index={pw.index}
                                 type="text"
+                                readOnly={isCorrect}
                                 autoCapitalize="none"
                                 autoComplete="off"
                                 autoCorrect="off"
                                 spellCheck={false}
-                                tabIndex={0}
+                                tabIndex={isCorrect ? -1 : 0}
                                 maxLength={pw.displayClean.length + 2}
                                 value={currentVal ?? ''}
-                                onChange={e => handleWordChange(pw.index, e.target.value)}
+                                onChange={e => {
+                                  if (!isCorrect) handleWordChange(pw.index, e.target.value);
+                                }}
                                 onKeyDown={e => handleWordKeyDown(pw.index, e)}
-                                onFocus={(e) => {
-                                  if (videoRef.current && !videoRef.current.paused) {
-                                    videoRef.current.pause();
-                                    setIsPlaying(false);
-                                  }
+                                onFocus={() => {
+                                  if (isCompletionHoldRef.current) return;
                                   setShowPracticeOverlay(true);
                                   setActiveWordIndex(pw.index);
                                   if (wordInputs[pw.index] === undefined) {
@@ -3638,37 +3911,36 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
                                 }}
                                 onClick={(e) => {
                                   e.stopPropagation();
-                                  handleWordClick(pw.index);
+                                  if (!isCompletionHold) handleWordClick(pw.index);
                                 }}
-                                className="absolute inset-0 w-full h-full opacity-0 z-20 cursor-text"
+                                className={`absolute inset-0 w-full h-full opacity-0 z-20 ${isCorrect ? 'pointer-events-none' : 'cursor-text'}`}
                               />
 
-                              {/* Pleasing, perfectly arranged letter slots (upright, no cursive) */}
-                              <div className="relative z-10 flex items-baseline gap-1 sm:gap-1.5 select-none font-mono text-xl sm:text-3xl">
+                              {/* Fixed-width character cells: identical pixel width in blank, white, and green states */}
+                              <div className="relative z-10 flex items-baseline gap-0.5 sm:gap-1 select-none font-mono text-xl sm:text-3xl">
                                 {Array.from({ length: pw.displayClean.length }).map((_, charIdx) => {
-                                  const isTyped = charIdx < currentVal.length;
+                                  const isTyped = !isCorrect && charIdx < currentVal.length;
                                   const typedChar = currentVal[charIdx];
-                                  const isFirstLetterHint = charIdx === 0 && !isTyped && difficulty === 'easy';
-                                  const isRevealedChar = isRevealed;
+                                  const isFirstLetterHint = !isCorrect && charIdx === 0 && !isTyped && difficulty === 'easy';
+                                  const isGreenChar = isCorrect || isRevealed;
 
-                                  const charToDisplay = isTyped 
+                                  const charToDisplay = isGreenChar
+                                    ? pw.displayClean[charIdx]
+                                    : isTyped 
                                     ? typedChar 
-                                    : isRevealedChar 
-                                    ? pw.displayClean[charIdx] 
                                     : (isFirstLetterHint ? pw.firstLetter : '');
 
                                   return (
                                     <span 
                                       key={charIdx} 
-                                      className="inline-flex flex-col items-center justify-end w-[1.1ch] sm:w-[1.25ch]"
+                                      className="inline-flex flex-col items-center justify-end w-[1.08ch] sm:w-[1.18ch]"
                                     >
-                                      {/* Character text: clean, upright modern typography */}
                                       <span 
-                                        className={`font-mono text-xl sm:text-3xl leading-none text-center select-none not-italic transition-all ${
-                                          isTyped 
+                                        className={`font-mono text-xl sm:text-3xl leading-none text-center select-none not-italic transition-colors duration-100 ${
+                                          isGreenChar
+                                            ? 'text-emerald-400 font-semibold drop-shadow-[0_2px_10px_rgba(16,185,129,0.45)]'
+                                            : isTyped 
                                             ? 'text-white font-semibold drop-shadow-[0_2px_10px_rgba(0,0,0,0.95)]' 
-                                            : isRevealedChar 
-                                            ? 'text-emerald-400 font-semibold drop-shadow-[0_2px_8px_rgba(16,185,129,0.4)]'
                                             : isFirstLetterHint 
                                             ? 'text-white/35 font-normal not-italic select-none' 
                                             : 'text-transparent'
@@ -3677,10 +3949,12 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
                                         {charToDisplay || '·'}
                                       </span>
 
-                                      {/* Underline dash */}
+                                      {/* Underline dash (kept at identical 2px height when green with bg-transparent so row height never shifts) */}
                                       <span 
-                                        className={`w-full h-[2px] rounded-full mt-1 sm:mt-1.5 transition-all ${
-                                          isActive 
+                                        className={`w-full h-[2px] rounded-full mt-1 sm:mt-1.5 transition-colors duration-100 ${
+                                          isGreenChar
+                                            ? 'bg-transparent'
+                                            : showActiveHighlight 
                                             ? 'bg-rose-400 shadow-[0_0_8px_rgba(244,63,94,0.6)]' 
                                             : isTyped
                                             ? 'bg-white/80 shadow-[0_0_6px_rgba(255,255,255,0.4)]'
@@ -3710,7 +3984,7 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
                 <div className="flex flex-col items-center gap-1.5 shrink-0 select-none">
                   <button
                     onClick={handleSkipOrContinue}
-                    className="w-11 h-11 sm:w-12 sm:h-12 rounded-full bg-white/[0.06] hover:bg-white/[0.14] active:scale-95 text-white/70 hover:text-white transition-all flex items-center justify-center border border-white/[0.08] backdrop-blur-md cursor-pointer shadow-lg group"
+                    className="w-11 h-11 sm:w-12 sm:h-12 rounded-full bg-black/45 hover:bg-white/[0.14] active:scale-95 text-white/70 hover:text-white transition-colors flex items-center justify-center border border-white/[0.08] cursor-pointer shadow-lg group"
                     title="Следующая фраза (D / →)"
                   >
                     <ChevronRight className="w-5 h-5 group-hover:translate-x-0.5 transition-transform" />
@@ -3736,7 +4010,7 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
                 <div className="flex flex-col items-center gap-1.5">
                   <button
                     onClick={() => replayCurrentCue(1.0)}
-                    className="w-11 h-11 sm:w-12 sm:h-12 rounded-full bg-white/[0.06] hover:bg-white/[0.14] active:scale-95 text-white/80 hover:text-white transition-all backdrop-blur-md border border-white/[0.08] flex items-center justify-center shadow-lg cursor-pointer group"
+                    className="w-11 h-11 sm:w-12 sm:h-12 rounded-full bg-black/45 hover:bg-white/[0.14] active:scale-95 text-white/80 hover:text-white transition-colors border border-white/[0.08] flex items-center justify-center shadow-lg cursor-pointer group"
                     title="Слушать отрывок сначала со скоростью 1.0x (оригинал) [R / Tab]"
                   >
                     <RotateCcw className="w-5 h-5 group-hover:-rotate-45 transition-transform" />
@@ -3748,7 +4022,7 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
                 <div className="flex flex-col items-center gap-1.5">
                   <button
                     onClick={() => replayCurrentCue(0.75)}
-                    className="w-11 h-11 sm:w-12 sm:h-12 rounded-full bg-white/[0.06] hover:bg-white/[0.14] active:scale-95 text-white/80 hover:text-white transition-all backdrop-blur-md border border-white/[0.08] flex items-center justify-center shadow-lg cursor-pointer group font-mono"
+                    className="w-11 h-11 sm:w-12 sm:h-12 rounded-full bg-black/45 hover:bg-white/[0.14] active:scale-95 text-white/80 hover:text-white transition-colors border border-white/[0.08] flex items-center justify-center shadow-lg cursor-pointer group font-mono"
                     title="Замедленный повтор фразы (0.75x)"
                   >
                     <span className="text-xs sm:text-sm font-semibold tracking-tight">0.75×</span>
@@ -3760,7 +4034,7 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
                 <div className="flex flex-col items-center gap-1.5">
                   <button
                     onClick={handleShowNextHint}
-                    className="w-11 h-11 sm:w-12 sm:h-12 rounded-full bg-white/[0.06] hover:bg-white/[0.14] active:scale-95 text-amber-300 hover:text-amber-200 transition-all backdrop-blur-md border border-amber-400/20 hover:border-amber-400/40 flex items-center justify-center shadow-lg cursor-pointer group"
+                    className="w-11 h-11 sm:w-12 sm:h-12 rounded-full bg-black/45 hover:bg-white/[0.14] active:scale-95 text-amber-300 hover:text-amber-200 transition-colors border border-amber-400/20 hover:border-amber-400/40 flex items-center justify-center shadow-lg cursor-pointer group"
                     title="Подсказать следующее слово (H)"
                   >
                     <Lightbulb className="w-5 h-5 text-amber-400 group-hover:scale-110 transition-transform" />
@@ -3801,12 +4075,22 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
 
               {/* Input Row with Left & Right Circular Ghost Navigation */}
               <div className="relative flex items-center justify-between w-full gap-3">
+                {/* 0.4s Green Completion Pill ("Всё ок") in Normal mode */}
+                {isCompletionHold && (
+                  <div className="absolute -top-11 left-1/2 -translate-x-1/2 z-40 pointer-events-none">
+                    <div className="px-3.5 py-1 rounded-full bg-emerald-950/90 border border-emerald-400/50 text-emerald-300 text-xs sm:text-sm font-semibold shadow-[0_4px_20px_rgba(16,185,129,0.3)] flex items-center gap-1.5 whitespace-nowrap">
+                      <Check className="w-3.5 h-3.5 text-emerald-400 stroke-[2.75]" />
+                      <span>Всё ок</span>
+                    </div>
+                  </div>
+                )}
+
                 {/* Left Ghost Navigation (Назад) */}
                 <div className="flex flex-col items-center gap-1.5 shrink-0 select-none">
                   <button
                     onClick={handleGoToPreviousCue}
                     disabled={activeSegmentIndex <= 0}
-                    className="w-11 h-11 sm:w-12 sm:h-12 rounded-full bg-white/[0.06] hover:bg-white/[0.14] active:scale-95 text-white/70 hover:text-white disabled:opacity-0 disabled:pointer-events-none transition-all flex items-center justify-center border border-white/[0.08] backdrop-blur-md cursor-pointer shadow-lg group"
+                    className="w-11 h-11 sm:w-12 sm:h-12 rounded-full bg-black/45 hover:bg-white/[0.14] active:scale-95 text-white/70 hover:text-white disabled:opacity-0 disabled:pointer-events-none transition-colors flex items-center justify-center border border-white/[0.08] cursor-pointer shadow-lg group"
                     title="Предыдущая фраза (A / ←)"
                   >
                     <ChevronLeft className="w-5 h-5 group-hover:-translate-x-0.5 transition-transform" />
@@ -3817,14 +4101,22 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
                   </div>
                 </div>
 
-                <div className="relative flex-1 flex items-center gap-2 bg-black/25 backdrop-blur-[6px] rounded-2xl border border-white/[0.08] p-1.5 sm:p-2 shadow-xl focus-within:border-rose-500/70 focus-within:ring-2 focus-within:ring-rose-500/20 transition-all">
+                <div className={`relative flex-1 flex items-center gap-2 rounded-2xl border p-1.5 sm:p-2 shadow-xl transition-colors ${
+                  isCompletionHold
+                    ? 'bg-emerald-950/55 border-emerald-400/60'
+                    : 'bg-black/55 border-white/[0.1] focus-within:border-rose-500/70 focus-within:ring-2 focus-within:ring-rose-500/20'
+                }`}>
                   <input
+                    id="normal-dictation-input"
                     ref={inputRef}
                     type="text"
+                    readOnly={isCompletionHold}
                     value={userInput ?? ''}
                     onChange={(e) => setUserInput(e.target.value)}
                     placeholder="Напишите услышанное..."
-                    className="w-full bg-transparent text-white placeholder:text-white/30 text-sm sm:text-base px-3 py-1.5 focus:outline-none font-mono"
+                    className={`w-full bg-transparent placeholder:text-white/30 text-sm sm:text-base px-3 py-1.5 focus:outline-none font-mono transition-colors ${
+                      isCompletionHold ? 'text-emerald-300 font-semibold' : 'text-white'
+                    }`}
                   />
                   <div className="text-white/30 text-xs font-mono hidden sm:flex items-center gap-1 pointer-events-none pr-1">
                     <span>Enter</span>
@@ -3832,8 +4124,8 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
                   </div>
                   <button
                     onClick={() => handleCheckTranscription()}
-                    disabled={!userInput.trim()}
-                    className="px-4 py-2 bg-white/10 hover:bg-white/20 active:scale-95 disabled:opacity-20 disabled:pointer-events-none text-white font-medium text-xs rounded-xl shadow-md transition-all shrink-0 flex items-center gap-1.5 cursor-pointer backdrop-blur-md"
+                    disabled={!userInput.trim() || isCompletionHold}
+                    className="px-4 py-2 bg-white/10 hover:bg-white/20 active:scale-95 disabled:opacity-20 disabled:pointer-events-none text-white font-medium text-xs rounded-xl shadow-md transition-colors shrink-0 flex items-center gap-1.5 cursor-pointer"
                   >
                     <Check className="w-3.5 h-3.5 stroke-[2.5]" />
                     <span>Готово</span>
@@ -3844,7 +4136,7 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
                 <div className="flex flex-col items-center gap-1.5 shrink-0 select-none">
                   <button
                     onClick={handleSkipOrContinue}
-                    className="w-11 h-11 sm:w-12 sm:h-12 rounded-full bg-white/[0.06] hover:bg-white/[0.14] active:scale-95 text-white/70 hover:text-white transition-all flex items-center justify-center border border-white/[0.08] backdrop-blur-md cursor-pointer shadow-lg group"
+                    className="w-11 h-11 sm:w-12 sm:h-12 rounded-full bg-black/45 hover:bg-white/[0.14] active:scale-95 text-white/70 hover:text-white transition-colors flex items-center justify-center border border-white/[0.08] cursor-pointer shadow-lg group"
                     title="Следующая фраза (D / →)"
                   >
                     <ChevronRight className="w-5 h-5 group-hover:translate-x-0.5 transition-transform" />
@@ -4008,98 +4300,6 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
 
             <div className="h-[1px] bg-white/10" />
 
-            {/* DEFAULT INPUT METHOD (Voice vs Typing) */}
-            <div className="flex items-center justify-between gap-3">
-              <div className="flex-1">
-                <div className="font-medium text-white/90">Способ ввода в диктанте</div>
-                <p className="text-[11px] text-white/40 mt-0.5 leading-tight">
-                  Основной способ ответа на фразы
-                </p>
-              </div>
-              <div className="flex items-center bg-white/10 border border-white/15 rounded-xl p-0.5">
-                <button
-                  type="button"
-                  onClick={() => handleSelectInputMethod('voice')}
-                  className={`px-2.5 py-1 rounded-lg text-xs font-medium transition-all cursor-pointer flex items-center gap-1.5 ${
-                    practiceInputMethod === 'voice'
-                      ? 'bg-rose-500 text-white shadow-xs'
-                      : 'text-white/60 hover:text-white'
-                  }`}
-                  title="Голосовой ввод через микрофон (V)"
-                >
-                  <Mic className="w-3 h-3" />
-                  <span>Голос</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => handleSelectInputMethod('type')}
-                  className={`px-2.5 py-1 rounded-lg text-xs font-medium transition-all cursor-pointer flex items-center gap-1.5 ${
-                    practiceInputMethod === 'type'
-                      ? 'bg-sky-500 text-white shadow-xs'
-                      : 'text-white/60 hover:text-white'
-                  }`}
-                  title="Ввод с клавиатуры"
-                >
-                  <Keyboard className="w-3 h-3" />
-                  <span>Текст</span>
-                </button>
-              </div>
-            </div>
-
-            <div className="h-[1px] bg-white/10" />
-
-            {/* AUTOPAUSE ON TAB SWITCH (P key) */}
-            <div className="flex items-center justify-between gap-3">
-              <div className="flex-1">
-                <div className="font-medium text-white/90">Автопауза при смене вкладки (P)</div>
-                <p className="text-[11px] text-white/40 mt-0.5 leading-tight">
-                  Ставить видео на паузу при переключении на другое окно браузера
-                </p>
-              </div>
-              <button
-                type="button"
-                onClick={() => setAutoPauseOnTabSwitch(!autoPauseOnTabSwitch)}
-                className={`w-12 h-6.5 rounded-full transition-colors relative p-0.5 shrink-0 cursor-pointer ${
-                  autoPauseOnTabSwitch ? 'bg-sky-500' : 'bg-white/15'
-                }`}
-                title={autoPauseOnTabSwitch ? 'Включено' : 'Выключено'}
-              >
-                <div
-                  className={`w-5.5 h-5.5 rounded-full bg-white shadow-md transition-transform duration-200 ${
-                    autoPauseOnTabSwitch ? 'translate-x-5.5' : 'translate-x-0'
-                  }`}
-                />
-              </button>
-            </div>
-
-            <div className="h-[1px] bg-white/10" />
-
-            {/* AUTOPAUSE TOGGLE (Telegram iOS-style smooth toggle switch) */}
-            <div className="flex items-center justify-between gap-3">
-              <div className="flex-1">
-                <div className="font-medium text-white/90">Автопауза после фразы (в диктанте)</div>
-                <p className="text-[11px] text-white/40 mt-0.5 leading-tight">
-                  Останавливать плеер для ввода текста
-                </p>
-              </div>
-              <button
-                type="button"
-                onClick={() => setAutoPauseEnabled(!autoPauseEnabled)}
-                className={`w-12 h-6.5 rounded-full transition-colors relative p-0.5 shrink-0 cursor-pointer ${
-                  autoPauseEnabled ? 'bg-sky-500' : 'bg-white/15'
-                }`}
-                title={autoPauseEnabled ? 'Включено' : 'Выключено'}
-              >
-                <div
-                  className={`w-5.5 h-5.5 rounded-full bg-white shadow-md transition-transform duration-200 ${
-                    autoPauseEnabled ? 'translate-x-5.5' : 'translate-x-0'
-                  }`}
-                />
-              </button>
-            </div>
-
-            <div className="h-[1px] bg-white/10" />
-
             {/* REPLAY AFTER CORRECT TOGGLE (Telegram iOS-style smooth toggle switch) */}
             <div className="flex items-center justify-between gap-3">
               <div className="flex-1">
@@ -4162,6 +4362,41 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
                   }`}
                 />
               </button>
+            </div>
+
+            <div className="h-[1px] bg-white/10" />
+
+            {/* PHRASE END TAIL PADDING */}
+            <div>
+              <div className="font-medium text-white/90 mb-1">Хвост в конце фразы</div>
+              <p className="text-[11px] text-white/40 mb-2 leading-tight">
+                Доигрывает концовку, не смещая начало субтитров
+              </p>
+              <div className="flex bg-black/40 p-1 rounded-2xl border border-white/10 w-full gap-0.5">
+                {[0, 0.2, 0.4, 0.6].map((tail) => {
+                  const isActive = phraseEndTailSeconds === tail;
+                  return (
+                    <button
+                      key={tail}
+                      type="button"
+                      onClick={() => {
+                        if (onUpdateSettings) {
+                          onUpdateSettings({ ...settings, phraseEndTailSeconds: tail });
+                        }
+                        setSyncFeedbackBadge(tail === 0 ? 'Хвост фразы: 0с (выкл)' : `Хвост фразы: +${tail}с`);
+                        setTimeout(() => setSyncFeedbackBadge(null), 1500);
+                      }}
+                      className={`flex-1 py-1.5 rounded-xl text-xs font-mono font-medium transition-all cursor-pointer ${
+                        isActive
+                          ? 'bg-sky-500/25 text-sky-200 border border-sky-400/40 shadow-sm font-semibold'
+                          : 'text-white/50 hover:text-white'
+                      }`}
+                    >
+                      {tail === 0 ? '0с' : `+${tail}с`}
+                    </button>
+                  );
+                })}
+              </div>
             </div>
 
             <div className="h-[1px] bg-white/10" />

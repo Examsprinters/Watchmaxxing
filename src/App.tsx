@@ -860,29 +860,33 @@ export default function App() {
   };
 
   // Save evaluation for a segment
-  const handleSaveEvaluation = (evalResult: SegmentEvaluation) => {
+  const handleSaveEvaluation = useCallback((evalResult: SegmentEvaluation) => {
     if (!currentLesson) return;
-    const updated = { ...evaluations, [evalResult.segmentId]: evalResult };
-    setEvaluations(updated);
+    setEvaluations((prevEvals) => {
+      const updated = { ...prevEvals, [evalResult.segmentId]: evalResult };
+      const completedCount = Object.values(updated).filter(e => e.isFullyCorrect).length;
+      setUserLessonsProgress(prev => ({
+        ...prev,
+        [currentLesson.id]: {
+          completedCount: Math.max(prev[currentLesson.id]?.completedCount || 0, completedCount),
+          totalCount: currentLesson.segments.length,
+          lastSegmentIndex: activeSegmentIndex,
+        },
+      }));
 
-    // Update lesson progress map
-    const completedCount = Object.values(updated).filter(e => e.isFullyCorrect).length;
-    setUserLessonsProgress(prev => ({
-      ...prev,
-      [currentLesson.id]: {
-        completedCount: Math.max(prev[currentLesson.id]?.completedCount || 0, completedCount),
-        totalCount: currentLesson.segments.length,
-        lastSegmentIndex: activeSegmentIndex,
-      },
-    }));
+      if (completedCount === currentLesson.segments.length) {
+        setTimeout(() => {
+          setIsSummaryOpen(true);
+        }, 700);
+      }
+      return updated;
+    });
+  }, [currentLesson, activeSegmentIndex]);
 
-    // If all segments completed and passed, open summary
-    if (completedCount === currentLesson.segments.length) {
-      setTimeout(() => {
-        setIsSummaryOpen(true);
-      }, 700);
-    }
-  };
+  const handleSelectSegment = useCallback((index: number) => {
+    setActiveSegmentIndex(index);
+    setReplaysUsed(0);
+  }, []);
 
   // Navigations
   const handleNextSegment = useCallback(() => {
@@ -1081,10 +1085,7 @@ export default function App() {
                 segments={currentLesson.segments}
                 russianSegments={currentLesson.russianSegments}
                 activeSegmentIndex={activeSegmentIndex}
-                onSelectSegment={(index) => {
-                  setActiveSegmentIndex(index);
-                  setReplaysUsed(0);
-                }}
+                onSelectSegment={handleSelectSegment}
                 evaluations={evaluations}
                 onSaveEvaluation={handleSaveEvaluation}
                 onAdvanceNextSegment={handleNextSegment}

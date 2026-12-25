@@ -353,16 +353,34 @@ export function alignTranscriptWithExpected(
       });
     }
 
-    // 2. Items from startIndex onward: align spoken tokens
+    // 2. Items from startIndex onward: align spoken tokens, skipping already-correct slots
     let spokenIdx = 0;
     for (let i = startIndex; i < editableItems.length; i++) {
       const expItem = editableItems[i];
       const expClean = expItem.clean;
 
+      const prevVal = preserveInputs[expItem.index] || '';
+      const isPreCorrect = Boolean(prevVal && areTokensEquivalent(prevVal, expClean));
+
+      // Already-correct slots stay locked green and are skipped;
+      // if the user spoke this same word while re-reading from the start, consume it so later words align cleanly.
+      if (isPreCorrect) {
+        preMatched++;
+        if (spokenIdx < spokenTokens.length && areTokensEquivalent(spokenTokens[spokenIdx], expClean)) {
+          spokenIdx++;
+        }
+        alignedWords.push({
+          index: expItem.index,
+          wordToFill: expItem.displayClean,
+          isMatch: true,
+        });
+        continue;
+      }
+
       if (spokenIdx >= spokenTokens.length) {
         alignedWords.push({
           index: expItem.index,
-          wordToFill: preserveInputs[expItem.index] || '',
+          wordToFill: prevVal,
           isMatch: false,
         });
         continue;
@@ -398,7 +416,8 @@ export function alignTranscriptWithExpected(
       // 1 spoken word matches 2 words in subtitle (e.g. user said "don't" for expected ["do", "not"], or "gonna" for ["going", "to"])
       if (i + 1 < editableItems.length) {
         const nextExp = editableItems[i + 1];
-        if (matchesContractionCompound(currentSpoken, expClean, nextExp.clean)) {
+        const nextIsPreCorrect = Boolean(preserveInputs[nextExp.index] && areTokensEquivalent(preserveInputs[nextExp.index], nextExp.clean));
+        if (!nextIsPreCorrect && matchesContractionCompound(currentSpoken, expClean, nextExp.clean)) {
           alignedWords.push({
             index: expItem.index,
             wordToFill: expItem.displayClean,
@@ -466,6 +485,11 @@ export function alignTranscriptWithExpected(
     };
   };
 
+  const isAlreadyCorrect = (item: ExpectedWordItem) => {
+    const val = existingInputs[item.index];
+    return Boolean(val && areTokensEquivalent(val, item.clean));
+  };
+
   const isAlreadyFilled = (item: ExpectedWordItem) => {
     const val = existingInputs[item.index];
     return Boolean(val && val.trim().length > 0);
@@ -473,32 +497,29 @@ export function alignTranscriptWithExpected(
 
   const hasPartialProgress = editableItems.some(isAlreadyFilled);
 
-  // 1. Single word special handling (when user speaks just 1 word, target the active or matching box)
+  // 1. Single word special handling (when user begins speaking or says 1 word, anchor to active / first unsolved slot without jumping ahead)
   if (spokenTokens.length === 1 && editableItems.length > 1) {
     const singleSpoken = spokenTokens[0];
+    const firstUncorrectItem = editableItems.find(item => !isAlreadyCorrect(item));
+    const activeItem =
+      activeWordIndex !== undefined && activeWordIndex >= 0
+        ? editableItems.find(item => item.index === activeWordIndex && !isAlreadyCorrect(item))
+        : undefined;
 
-    // Priority 1: If activeWordIndex is specified and matches this word
+    // Priority 1: Active unsolved word if it matches
     let targetItem: ExpectedWordItem | undefined;
-    if (activeWordIndex !== undefined && activeWordIndex >= 0) {
-      const activeItem = editableItems.find(item => item.index === activeWordIndex);
-      if (activeItem && areTokensEquivalent(singleSpoken, activeItem.clean)) {
-        targetItem = activeItem;
-      }
+    if (activeItem && areTokensEquivalent(singleSpoken, activeItem.clean)) {
+      targetItem = activeItem;
     }
 
-    // Priority 2: Any unfilled item that matches this spoken word
+    // Priority 2: First unsolved word in sentence order if it matches
+    if (!targetItem && firstUncorrectItem && areTokensEquivalent(singleSpoken, firstUncorrectItem.clean)) {
+      targetItem = firstUncorrectItem;
+    }
+
+    // Priority 3: Preview live in-progress word right inside the active unsolved slot (or first unsolved slot)
     if (!targetItem) {
-      targetItem = editableItems.find(item => !isAlreadyFilled(item) && areTokensEquivalent(singleSpoken, item.clean));
-    }
-
-    // Priority 3: The active word square (even if not an exact match, so user sees what was heard)
-    if (!targetItem && activeWordIndex !== undefined && activeWordIndex >= 0) {
-      targetItem = editableItems.find(item => item.index === activeWordIndex);
-    }
-
-    // Priority 4: The first unfilled square
-    if (!targetItem) {
-      targetItem = editableItems.find(item => !isAlreadyFilled(item)) || editableItems[0];
+      targetItem = activeItem || firstUncorrectItem || editableItems[0];
     }
 
     if (targetItem) {
@@ -539,22 +560,20 @@ export function alignTranscriptWithExpected(
     }
   }
 
-  // 2. Full sentence hypothesis (from word 0, testing whole phrase)
-  const fullResult = alignTokensSlice(0, {});
+  // 2. Full sentence hypothesis (from word 0, preserving any already-correct words)
+  const fullResult = alignTokensSlice(0, existingInputs);
 
-  // 3. Remainder hypothesis (starting from first unfilled or active word, preserving existing inputs)
-  let remainderStartIdx = 0;
+  // 3. Remainder hypothesis (starting from first not-yet-correct word, preserving existing inputs)
+  const firstUncorrectIdx = editableItems.findIndex(item => !isAlreadyCorrect(item));
+  let remainderStartIdx = firstUncorrectIdx !== -1 ? firstUncorrectIdx : 0;
   if (activeWordIndex !== undefined && activeWordIndex >= 0) {
     const actIdx = editableItems.findIndex(item => item.index === activeWordIndex);
-    if (actIdx !== -1) {
+    if (actIdx !== -1 && !isAlreadyCorrect(editableItems[actIdx])) {
       remainderStartIdx = actIdx;
     }
-  } else {
-    const firstUnfilled = editableItems.findIndex(item => !isAlreadyFilled(item));
-    remainderStartIdx = firstUnfilled !== -1 ? firstUnfilled : 0;
   }
 
-  const remainderResult = remainderStartIdx > 0 && hasPartialProgress
+  const remainderResult = hasPartialProgress
     ? alignTokensSlice(remainderStartIdx, existingInputs)
     : fullResult;
 
@@ -617,10 +636,11 @@ export class BrowserSpeechSession {
   private isListening = false;
   private currentLanguage = 'en-US';
   private latestTranscript = '';
-  private latestAlternatives: string[] = [];
+  private lastInterimDispatched = '';
   private resultDispatched = false;
   private silenceTimer: any = null;
   private safetyTimer: any = null;
+  private stopFallbackTimer: any = null;
   private onResultCallback?: (result: SpeechRecognitionResultPayload) => void;
   private onErrorCallback?: (errorMessage: string, isPermissionError: boolean) => void;
   private onEndCallback?: () => void;
@@ -629,127 +649,42 @@ export class BrowserSpeechSession {
 
   constructor(lang = 'en-US') {
     this.currentLanguage = lang;
-    if (!isSpeechRecognitionSupported()) return;
-
-    const SpeechRecognition =
-      (window as any).SpeechRecognition ||
-      (window as any).webkitSpeechRecognition;
-
-    this.recognition = new SpeechRecognition();
-    this.recognition.continuous = true;
-    this.recognition.interimResults = true; // Stream results for 0-latency and live feedback!
-    this.recognition.lang = lang;
-    this.recognition.maxAlternatives = 5;
-
-    this.recognition.onstart = () => {
-      this.isListening = true;
-      this.resultDispatched = false;
-      this.latestTranscript = '';
-      this.latestAlternatives = [];
-      this.onStartCallback?.();
-
-      // Safety watchdog: max 10s total listening without speech
-      this.clearTimers();
-      this.safetyTimer = setTimeout(() => {
-        if (this.isListening && !this.latestTranscript) {
-          this.stop();
-          this.onErrorCallback?.('Речь не обнаружена. Для голосового ввода используйте Google Chrome.', false);
-        }
-      }, 10000);
-    };
-
-    this.recognition.onresult = (event: any) => {
-      if (!event.results || event.results.length === 0) return;
-
-      let interim = '';
-      let finalTranscript = '';
-      const alts: string[] = [];
-
-      for (let i = 0; i < event.results.length; i++) {
-        const item = event.results[i];
-        const piece = (item[0]?.transcript || '').trim();
-        if (!piece) continue;
-        if (item.isFinal) {
-          finalTranscript = finalTranscript ? `${finalTranscript} ${piece}` : piece;
-        } else {
-          interim = interim ? `${interim} ${piece}` : piece;
-        }
-        for (let j = 0; j < item.length; j++) {
-          const t = item[j]?.transcript?.trim();
-          if (t && !alts.includes(t)) {
-            alts.push(t);
-          }
-        }
-      }
-
-      const activeText = (finalTranscript + (interim ? (finalTranscript ? ' ' : '') + interim : '')).trim();
-      if (activeText) {
-        this.latestTranscript = activeText;
-        this.latestAlternatives = alts;
-        this.onInterimCallback?.(activeText);
-
-        // Clear safety watchdog since speech was detected
-        clearTimeout(this.safetyTimer);
-
-        // Smart Silence Auto-Finalization:
-        // Allow natural pauses between words (1800ms) before finalizing
-        clearTimeout(this.silenceTimer);
-        this.silenceTimer = setTimeout(() => {
-          this.dispatchFinalResult();
-          this.stop();
-        }, 1800);
-      }
-    };
-
-    this.recognition.onerror = (event: any) => {
-      this.clearTimers();
-      this.isListening = false;
-      const error = event.error;
-
-      // If we already have a valid transcript captured before the error, dispatch it!
-      if (this.latestTranscript && !this.resultDispatched) {
-        this.dispatchFinalResult();
-        return;
-      }
-
-      if (error === 'no-speech') {
-        this.onErrorCallback?.('Речь не распознана. Попробуйте сказать фразу ещё раз.', false);
-      } else if (error === 'not-allowed') {
-        this.onErrorCallback?.('Доступ к микрофону запрещён. Разрешите микрофон в настройках браузера.', true);
-      } else if (error === 'service-not-allowed' || error === 'network') {
-        this.onErrorCallback?.('Сервис распознавания недоступен в этом браузере. Используйте Google Chrome.', false);
-      } else if (error === 'audio-capture') {
-        this.onErrorCallback?.('Микрофон не обнаружен. Проверьте подключение микрофона.', false);
-      } else if (error === 'aborted') {
-        // User cancelled intentionally
-      } else {
-        this.onErrorCallback?.(`Для голосового ввода используйте Google Chrome (${error || 'попробуйте снова'})`, false);
-      }
-    };
-
-    this.recognition.onend = () => {
-      this.clearTimers();
-      this.isListening = false;
-      if (this.latestTranscript && !this.resultDispatched) {
-        this.dispatchFinalResult();
-      }
-      this.onEndCallback?.();
-    };
   }
 
   private clearTimers() {
     if (this.silenceTimer) clearTimeout(this.silenceTimer);
     if (this.safetyTimer) clearTimeout(this.safetyTimer);
+    if (this.stopFallbackTimer) clearTimeout(this.stopFallbackTimer);
     this.silenceTimer = null;
     this.safetyTimer = null;
+    this.stopFallbackTimer = null;
+  }
+
+  private detachAndReleaseRecognition(mode: 'stop' | 'abort') {
+    const rec = this.recognition;
+    this.recognition = null;
+    this.isListening = false;
+    if (!rec) return;
+    rec.onstart = null;
+    rec.onresult = null;
+    rec.onerror = null;
+    rec.onend = null;
+    try {
+      if (mode === 'abort') {
+        rec.abort();
+      } else {
+        rec.stop();
+      }
+    } catch {}
   }
 
   private dispatchFinalResult() {
     if (this.resultDispatched || !this.latestTranscript.trim()) return;
     this.resultDispatched = true;
+    const finalStr = this.latestTranscript.trim();
     this.onResultCallback?.({
-      rawTranscript: this.latestTranscript.trim(),
-      alternatives: this.latestAlternatives.length > 0 ? this.latestAlternatives : [this.latestTranscript.trim()],
+      rawTranscript: finalStr,
+      alternatives: [finalStr],
       confidence: 0.9,
     });
   }
@@ -772,11 +707,25 @@ export class BrowserSpeechSession {
     onEnd: () => void;
     onInterim?: (interimText: string) => void;
   }): boolean {
-    if (!this.recognition) {
+    if (!isSpeechRecognitionSupported()) {
       callbacks.onError('Web Speech API не поддерживается вашим браузером.', false);
       return false;
     }
 
+    // Tear down any previous SpeechRecognition instance completely so OS mic hardware is clean
+    this.abort();
+
+    const SpeechRecognition =
+      (window as any).SpeechRecognition ||
+      (window as any).webkitSpeechRecognition;
+
+    const rec = new SpeechRecognition();
+    rec.continuous = true;
+    rec.interimResults = true;
+    rec.lang = this.currentLanguage;
+    rec.maxAlternatives = 1;
+
+    this.recognition = rec;
     this.onStartCallback = callbacks.onStart;
     this.onResultCallback = callbacks.onResult;
     this.onErrorCallback = callbacks.onError;
@@ -784,26 +733,104 @@ export class BrowserSpeechSession {
     this.onInterimCallback = callbacks.onInterim;
     this.resultDispatched = false;
     this.latestTranscript = '';
-    this.latestAlternatives = [];
+    this.lastInterimDispatched = '';
 
-    // Ensure recognition language matches current configuration
-    this.recognition.lang = this.currentLanguage;
+    rec.onstart = () => {
+      if (this.recognition !== rec) return;
+      this.isListening = true;
+      this.resultDispatched = false;
+      this.latestTranscript = '';
+      this.lastInterimDispatched = '';
+      this.onStartCallback?.();
+
+      this.clearTimers();
+      this.safetyTimer = setTimeout(() => {
+        if (this.recognition === rec && this.isListening && !this.latestTranscript) {
+          this.stop();
+          this.onErrorCallback?.('Речь не обнаружена. Для голосового ввода используйте Google Chrome.', false);
+        }
+      }, 10000);
+    };
+
+    rec.onresult = (event: any) => {
+      if (this.recognition !== rec || !event.results || event.results.length === 0) return;
+
+      let interim = '';
+      let finalTranscript = '';
+
+      for (let i = 0; i < event.results.length; i++) {
+        const item = event.results[i];
+        const piece = (item[0]?.transcript || '').trim();
+        if (!piece) continue;
+        if (item.isFinal) {
+          finalTranscript = finalTranscript ? `${finalTranscript} ${piece}` : piece;
+        } else {
+          interim = interim ? `${interim} ${piece}` : piece;
+        }
+      }
+
+      const activeText = (finalTranscript + (interim ? (finalTranscript ? ' ' : '') + interim : '')).trim();
+      if (activeText) {
+        this.latestTranscript = activeText;
+        if (activeText !== this.lastInterimDispatched) {
+          this.lastInterimDispatched = activeText;
+          // Note: onInterimCallback may synchronously call this.abort() on instant completion
+          this.onInterimCallback?.(activeText);
+        }
+
+        if (this.recognition !== rec) return;
+
+        clearTimeout(this.safetyTimer);
+        clearTimeout(this.silenceTimer);
+        this.silenceTimer = setTimeout(() => {
+          if (this.recognition !== rec) return;
+          this.stop();
+        }, 1400);
+      }
+    };
+
+    rec.onerror = (event: any) => {
+      if (this.recognition !== rec) return;
+      this.clearTimers();
+      const error = event.error;
+      this.detachAndReleaseRecognition('abort');
+
+      if (this.latestTranscript && !this.resultDispatched) {
+        this.dispatchFinalResult();
+        return;
+      }
+
+      if (error === 'no-speech') {
+        this.onErrorCallback?.('Речь не распознана. Попробуйте сказать фразу ещё раз.', false);
+      } else if (error === 'not-allowed') {
+        this.onErrorCallback?.('Доступ к микрофону запрещён. Разрешите микрофон в настройках браузера.', true);
+      } else if (error === 'service-not-allowed' || error === 'network') {
+        this.onErrorCallback?.('Сервис распознавания недоступен в этом браузере. Используйте Google Chrome.', false);
+      } else if (error === 'audio-capture') {
+        this.onErrorCallback?.('Микрофон не обнаружен. Проверьте подключение микрофона.', false);
+      } else if (error === 'aborted') {
+        // User cancelled intentionally
+      } else {
+        this.onErrorCallback?.(`Для голосового ввода используйте Google Chrome (${error || 'попробуйте снова'})`, false);
+      }
+    };
+
+    rec.onend = () => {
+      if (this.recognition !== rec) return;
+      this.clearTimers();
+      this.recognition = null;
+      this.isListening = false;
+      if (this.latestTranscript && !this.resultDispatched) {
+        this.dispatchFinalResult();
+      }
+      this.onEndCallback?.();
+    };
 
     try {
-      this.recognition.start();
+      rec.start();
       return true;
-    } catch (e: any) {
-      if (e.name === 'InvalidStateError') {
-        try {
-          this.recognition.stop();
-          setTimeout(() => {
-            try {
-              this.recognition.start();
-            } catch {}
-          }, 80);
-          return true;
-        } catch {}
-      }
+    } catch {
+      this.detachAndReleaseRecognition('abort');
       callbacks.onError('Не удалось запустить микрофон. Попробуйте ещё раз.', false);
       return false;
     }
@@ -811,26 +838,41 @@ export class BrowserSpeechSession {
 
   public stop() {
     this.clearTimers();
-    if (this.latestTranscript && !this.resultDispatched) {
-      this.dispatchFinalResult();
-    }
-    if (this.recognition && this.isListening) {
-      try {
-        this.recognition.stop();
-      } catch {}
+    const rec = this.recognition;
+    if (!rec) {
+      this.isListening = false;
+      return;
     }
     this.isListening = false;
+    try {
+      // Call rec.stop() (NOT abort) so Chrome finishes decoding the last spoken syllables and fires onresult + onend
+      rec.stop();
+    } catch {
+      if (this.latestTranscript && !this.resultDispatched) {
+        this.dispatchFinalResult();
+      }
+      this.detachAndReleaseRecognition('abort');
+      this.onEndCallback?.();
+      return;
+    }
+    // Safety fallback in case browser does not emit onend promptly after stop()
+    this.stopFallbackTimer = setTimeout(() => {
+      if (this.recognition === rec) {
+        if (this.latestTranscript && !this.resultDispatched) {
+          this.dispatchFinalResult();
+        }
+        this.detachAndReleaseRecognition('abort');
+        this.onEndCallback?.();
+      }
+    }, 650);
   }
 
   public abort() {
     this.clearTimers();
+    this.resultDispatched = true;
     this.latestTranscript = '';
-    if (this.recognition) {
-      try {
-        this.recognition.abort();
-      } catch {}
-    }
-    this.isListening = false;
+    this.lastInterimDispatched = '';
+    this.detachAndReleaseRecognition('abort');
   }
 
   public get active(): boolean {
